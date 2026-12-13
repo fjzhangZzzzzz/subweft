@@ -5,34 +5,37 @@ import (
 	"time"
 )
 
-func migrateDocument(d Document) (Document, *MigrationReport) {
-	legacy := false
-	for _, source := range d.Draft.Config.Subscriptions {
-		legacy = legacy || strings.TrimSpace(source.Pool) != ""
+// upgradeConfig translates one snapshot in isolation. Only the upgraded draft
+// is persisted. Historical releases retain their original definition and YAML.
+func upgradeConfig(c Config) (Config, *MigrationReport) {
+	if c.TagNames != nil {
+		return c, nil
 	}
-	for _, group := range d.Draft.Config.Groups {
-		legacy = legacy || len(group.Pools) > 0
+	var report *MigrationReport
+	if hasLegacyPools(c) {
+		report = &MigrationReport{CompletedAt: time.Now().UTC()}
+		c = migrateConfig(c, report)
 	}
-	for _, release := range d.Releases {
-		for _, source := range release.Config.Subscriptions {
-			legacy = legacy || strings.TrimSpace(source.Pool) != ""
+	return withTagNames(c), report
+}
+
+func hasLegacyPools(c Config) bool {
+	for _, s := range c.Subscriptions {
+		if strings.TrimSpace(s.Pool) != "" {
+			return true
 		}
-		for _, group := range release.Config.Groups {
-			legacy = legacy || len(group.Pools) > 0
+	}
+	for _, g := range c.Groups {
+		if len(g.Pools) > 0 {
+			return true
 		}
 	}
-	if !legacy {
-		return d, nil
-	}
-	report := &MigrationReport{CompletedAt: time.Now().UTC()}
-	d.Draft.Config = migrateConfig(d.Draft.Config, report)
-	for i := range d.Releases {
-		d.Releases[i].Config = migrateConfig(d.Releases[i].Config, &MigrationReport{})
-	}
-	if report.Subscriptions == 0 && report.Groups == 0 && report.UnknownMappings == 0 && report.QualityMappings == 0 && report.QuotaMappings == 0 {
-		return d, nil
-	}
-	return d, report
+	return false
+}
+
+func releaseConfig(c Config) Config {
+	result, _ := upgradeConfig(c)
+	return result
 }
 
 func migrateConfig(c Config, report *MigrationReport) Config {

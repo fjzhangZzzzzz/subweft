@@ -93,7 +93,8 @@ func TestDeviceCoreDownloadsThroughDirectAndIndependentProxy(t *testing.T) {
 	proxyHost, portText, _ := net.SplitHostPort(strings.TrimPrefix(proxy.URL, "http://"))
 	fmt.Sscanf(portText, "%d", &proxyPort)
 	c := configuration.Config{
-		Base: map[string]any{"mode": "rule", "dns": map[string]any{"enable": false}}, Fallback: "DIRECT",
+		TagNames: []string{"高质量", "高流量"},
+		Base:     map[string]any{"mode": "rule", "dns": map[string]any{"enable": false}}, Fallback: "DIRECT",
 		Subscriptions: []configuration.Subscription{
 			{ID: "direct", Name: "direct", URL: origin.URL + "/direct", Tags: []string{"高质量"}, Enabled: true, Interval: 3600, Proxy: "DIRECT"},
 			{ID: "follow", Name: "follow", URL: origin.URL + "/follow", Tags: []string{"高质量"}, Enabled: true, Interval: 3600},

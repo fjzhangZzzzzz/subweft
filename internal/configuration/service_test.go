@@ -38,6 +38,7 @@ func (c *checker) Check(context.Context, []byte) error {
 }
 func fixture() Config {
 	c := Default()
+	c.TagNames = []string{"高质量"}
 	c.Subscriptions = []Subscription{{ID: "s1", Name: "主力订阅", URL: "https://subscription.example.com/config", Enabled: true, Tags: []string{"高质量"}, Interval: 3600, Proxy: "DIRECT"}}
 	c.Groups = []Group{{ID: "g1", Name: "AI", Type: "select", Tags: []string{"高质量"}, Builtins: []string{}}}
 	c.RuleSets = []RuleSet{{ID: "set1", Name: "AI", Kind: "local", Entries: []Entry{{ID: "e1", Type: "suffix", Value: "example.com"}, {ID: "e2", Type: "ip", Value: "192.0.2.0/24"}}}}
@@ -68,6 +69,7 @@ func TestInitializeMigratesLegacyPoolsBeforeServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.SchemaVersion = 0
+	d.Draft.Config.TagNames = nil
 	d.Draft.Config.Subscriptions = []Subscription{{ID: "s1", Name: "legacy", URL: "https://example.invalid/sub", Pool: "quality", Enabled: true, Interval: 3600}}
 	d.Draft.Config.Groups = []Group{{ID: "g1", Name: "legacy-group", Type: "select", Pools: []string{"mystery"}, Builtins: []string{"DIRECT"}}}
 	if err = storage.Save(ctx, s.Store, "configuration", &d.Meta, &d, ""); err != nil {
@@ -368,5 +370,138 @@ func TestPartialReportPublishPreservesOriginalAndDevice(t *testing.T) {
 	doc, _, _ := s.Read(ctx)
 	if doc.Releases[0].Validation == nil {
 		t.Fatal("report not persisted")
+	}
+}
+
+func TestDeletingLastTaggedSourceKeepsSelection(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := setup(t, &checker{})
+	c := fixture()
+	c.TagNames = append(c.TagNames, "高流量")
+	other := c.Subscriptions[0]
+	other.ID, other.Name, other.Tags = "s2", "备用", []string{"高流量"}
+	c.Subscriptions = append(c.Subscriptions, other)
+	c.Groups[0].Tags = append(c.Groups[0].Tags, "高流量")
+	d, err := s.Save(ctx, Draft{Revision: 1, Config: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Config.Subscriptions = d.Config.Subscriptions[1:]
+	d, err = s.Save(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := s.Check(ctx, d.Revision)
+	if err != nil || !check.Publishable || strings.Contains(check.YAML, "高质量") {
+		t.Fatal("empty tag blocked check or leaked into YAML", err)
+	}
+	r, err := s.Publish(ctx, d.Revision, "")
+	if err != nil || len(r.Config.Groups[0].Tags) != 2 {
+		t.Fatal("selection lost", err)
+	}
+}
+
+func TestTagCatalogUpgradeAndSnapshotIsolation(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := setup(t, &checker{})
+	d, _, err := s.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fixture()
+	old.TagNames = nil
+	old.Groups[0].Tags = append(old.Groups[0].Tags, "海外", "OVERSEAS", SystemUnclassifiedTag)
+	d.SchemaVersion = 2
+	d.Draft.Config = Clone(old)
+	d.Draft.Config.Groups[0].Tags = []string{"草稿"}
+	d.Releases = []StoredRelease{{Release: Release{Number: 1, Config: old}, Content: "original"}}
+	d.Active = 1
+	if err := storage.Save(ctx, s.Store, "configuration", &d.Meta, &d, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Initialize(ctx); err != nil {
+		t.Fatal(err)
+	}
+	doc, _, err := s.Read(ctx)
+	if err != nil || strings.Join(doc.Draft.Config.TagNames, ",") != "高质量,草稿" {
+		t.Fatal("draft tags not rebuilt", err)
+	}
+	restored, err := s.Restore(ctx, doc.Draft.Revision, 1)
+	if err != nil || strings.Join(restored.Config.TagNames, ",") != "高质量,海外,OVERSEAS" {
+		t.Fatal("wrong historical tags", err)
+	}
+	stored, err := storage.Load[Document](ctx, s.Store, "configuration", "single")
+	if err != nil || stored.Releases[0].Config.TagNames != nil || stored.Releases[0].Content != "original" {
+		t.Fatal("historical release changed")
+	}
+}
+
+func TestIndependentTagsRoundTripAndValidation(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := setup(t, &checker{})
+	c := fixture()
+	c.TagNames = append(c.TagNames, "Unused")
+	d, err := s.Save(ctx, Draft{Revision: 1, Config: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Check(ctx, d.Revision); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Publish(ctx, d.Revision, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range [][]string{nil, {}, {"高质量", "Unused", "unused"}, {"高质量", SystemUnclassifiedTag}, {"高质量", "  "}} {
+		d.Config.TagNames = names
+		if _, err = s.Save(ctx, d); err == nil {
+			t.Fatal("invalid catalog accepted")
+		}
+	}
+	d.Config.TagNames = []string{"高质量"}
+	d.Config.Groups[0].Tags = []string{"missing"}
+	if _, err = s.Save(ctx, d); err == nil {
+		t.Fatal("undeclared group tag accepted")
+	}
+	d.Config.Groups[0].Tags = []string{}
+	d.Config.Groups[0].Builtins = []string{"REJECT"}
+	d, err = s.Save(ctx, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result, err := s.Check(ctx, d.Revision); err != nil || !result.Publishable {
+		t.Fatal("builtin-only group rejected", err)
+	}
+	restored, err := s.Restore(ctx, d.Revision, r.Number)
+	if err != nil || strings.Join(restored.Config.TagNames, ",") != "高质量,Unused" {
+		t.Fatal("unused tag lost", err)
+	}
+}
+
+func TestLegacyReleaseMigratesOnlyOnRead(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := setup(t, &checker{})
+	d, _, err := s.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.SchemaVersion = 1
+	c := fixture()
+	c.TagNames = nil
+	c.Subscriptions[0].Tags = nil
+	c.Subscriptions[0].Pool = "quality"
+	c.Groups[0].Tags = nil
+	c.Groups[0].Pools = []string{"quality"}
+	d.Releases = []StoredRelease{{Release: Release{Number: 1, Config: c}}}
+	if err = storage.Save(ctx, s.Store, "configuration", &d.Meta, &d, ""); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := s.Restore(ctx, d.Draft.Revision, 1)
+	if err != nil || strings.Join(restored.Config.TagNames, ",") != "高质量" || len(Problems(restored.Config)) != 0 {
+		t.Fatal("legacy release lost its pool", err)
+	}
+	stored, err := storage.Load[Document](ctx, s.Store, "configuration", "single")
+	if err != nil || stored.Releases[0].Config.Subscriptions[0].Pool != "quality" {
+		t.Fatal("legacy snapshot rewritten")
 	}
 }

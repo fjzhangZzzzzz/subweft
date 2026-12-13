@@ -1684,3 +1684,12 @@ html:has(.drawer[open]) {
 .dns-settings > .field:has(select) > .hint {
   grid-column: 1 / -1;
 }
+
+#confirm-dialog p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.tag-editor .choice span,
+.impact p {
+  overflow-wrap: anywhere;
+}

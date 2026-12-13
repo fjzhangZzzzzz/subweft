@@ -47,6 +47,7 @@ jobs:
         run: |
           npm ci --prefix web --ignore-scripts --no-audit --no-fund
           npm run format:check --prefix web
+          node --test web/src/editor-tags.test.js
           npm run build --prefix web
       - name: Install Linux validation sandbox
         if: runner.os == 'Linux'

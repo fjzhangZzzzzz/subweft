@@ -56,7 +56,7 @@ type storedDevice struct {
 	Secret string `json:"secret"`
 }
 
-const currentDocumentSchema = 2
+const currentDocumentSchema = 3
 
 type MigrationReport struct {
 	CompletedAt     time.Time `json:"completedAt"`
@@ -101,15 +101,15 @@ func (s *Service) document(ctx context.Context) (Document, error) {
 		return d, e
 	}
 	if d.SchemaVersion < currentDocumentSchema {
-		migrated, report := migrateDocument(d)
-		migrated.SchemaVersion = currentDocumentSchema
+		var report *MigrationReport
+		d.Draft.Config, report = upgradeConfig(d.Draft.Config)
+		d.SchemaVersion = currentDocumentSchema
 		if report != nil {
-			migrated.Migration = report
+			d.Migration = report
 		}
-		if e = storage.Save(ctx, s.Store, "configuration", &migrated.Meta, &migrated, ""); e != nil {
+		if e = storage.Save(ctx, s.Store, "configuration", &d.Meta, &d, ""); e != nil {
 			return d, e
 		}
-		d = migrated
 	}
 	return d, e
 }
@@ -117,6 +117,9 @@ func (s *Service) Read(ctx context.Context) (Document, *Check, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, e := s.document(ctx)
+	for i := range d.Releases {
+		d.Releases[i].Config = releaseConfig(d.Releases[i].Config)
+	}
 	var checked *Check
 	if s.checked != nil && s.checked.Revision == d.Draft.Revision {
 		x := *s.checked
@@ -159,6 +162,9 @@ func (s *Service) Save(ctx context.Context, in Draft) (Draft, error) {
 	}
 	if !same(baseWithoutEditableDNS(in.Config.Base), baseWithoutEditableDNS(d.Draft.Config.Base)) {
 		return Draft{}, domain.Invalid("base_readonly", "base")
+	}
+	if in.Config.TagNames == nil {
+		return Draft{}, domain.Invalid("invalid_tag", "tagNames")
 	}
 	if e = ValidateFields(in.Config); e != nil {
 		return Draft{}, e
@@ -247,7 +253,7 @@ func (s *Service) Publish(ctx context.Context, revision int, note string) (Relea
 		return Release{}, domain.Invalid("invalid_note", "note")
 	}
 	for _, r := range d.Releases {
-		if r.Number == d.Active && same(r.Config, d.Draft.Config) {
+		if r.Number == d.Active && same(releaseConfig(r.Config), d.Draft.Config) {
 			return Release{}, domain.Invalid("no_changes", "publish")
 		}
 	}
@@ -281,7 +287,7 @@ func (s *Service) Restore(ctx context.Context, revision, number int) (Draft, err
 	}
 	for _, r := range d.Releases {
 		if r.Number == number {
-			d.Draft = Draft{Revision: revision + 1, Config: Clone(r.Config)}
+			d.Draft = Draft{Revision: revision + 1, Config: releaseConfig(Clone(r.Config))}
 			e = storage.Save(ctx, s.Store, "configuration", &d.Meta, &d, "")
 			if e == nil {
 				s.checked = nil

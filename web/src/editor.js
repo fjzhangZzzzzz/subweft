@@ -1,4 +1,13 @@
 import {
+  deletionImpact,
+  changeTag,
+  impacts,
+  members,
+  effectiveTags,
+  tagsMatch,
+  sameTag,
+} from "./editor-tags.js";
+import {
   closeMenus,
   closeNavigation,
   openNavigation,
@@ -33,30 +42,8 @@ const Model = (() => {
       config: emptyConfig(),
     };
   const targetName = (c, id) => c.groups.find((g) => g.id === id)?.name || id;
-  const effectiveTags = (source) =>
-    source.tags?.length ? source.tags : ["未分类"];
-  const tagsMatch = (source, selected = []) =>
-    selected.some((wanted) =>
-      effectiveTags(source).some(
-        (actual) => actual.toLowerCase() === wanted.toLowerCase(),
-      ),
-    );
-  const members = (c, g) =>
-    c.sources.filter((x) => x.enabled && tagsMatch(x, g.tags || []));
   const tagName = (x) => x || "未分类";
-  const allTags = (c) => {
-    const out = ["未分类"],
-      seen = new Set(["未分类"]);
-    for (const tag of [
-      ...c.sources.flatMap((s) => effectiveTags(s)),
-      ...c.groups.flatMap((g) => g.tags || []),
-    ])
-      if (!seen.has(tag.toLowerCase())) {
-        seen.add(tag.toLowerCase());
-        out.push(tag);
-      }
-    return out;
-  };
+  const allTags = (c) => ["未分类", ...c.tagNames];
   const groupSources = (g) =>
     [(g.tags || []).map(tagName).join("、"), ...g.builtins]
       .filter(Boolean)
@@ -108,6 +95,22 @@ const Model = (() => {
             page,
             id: item.id,
           });
+    }
+    if (JSON.stringify(before.tagNames) !== JSON.stringify(after.tagNames)) {
+      const added = after.tagNames.filter((x) => !before.tagNames.includes(x)),
+        removed = before.tagNames.filter((x) => !after.tagNames.includes(x));
+      out.push({
+        kind: "edit",
+        title: "订阅标签",
+        page: "tags",
+        detail:
+          [
+            added.length && "新增 " + added.join("、"),
+            removed.length && "移除 " + removed.join("、"),
+          ]
+            .filter(Boolean)
+            .join(" · ") || "标签顺序已调整",
+      });
     }
     const order = (c) =>
       c.rules
@@ -437,7 +440,7 @@ function tagManagementHTML(c) {
   const tags = Model.allTags(c),
     custom = new Set(customTags().map((tag) => tag.toLowerCase()));
   return (
-    `<section class="panel tag-management"><div class="panel-heading"><div><h2>标签</h2><p class="small muted">标签在订阅表单中创建；此处维护全局名称和关联关系。</p></div>${badge(`${tags.length} 个标签`)}</div>` +
+    `<section class="panel tag-management"><div class="panel-heading"><div><h2>标签</h2><p class="small muted">没有订阅的标签也会保留。</p></div>${btn("新增标签", "create-tag", "", "primary")}</div>` +
     rowsTable(
       ["标签", "订阅", "策略组", "操作"],
       tags
@@ -494,6 +497,7 @@ function pageHTML() {
         "编辑保存到草稿，审阅后再发布给设备。",
         btn("基础配置", "base") +
           (!state.active &&
+          !c.tagNames.length &&
           !c.sources.length &&
           !c.groups.length &&
           !c.sets.length &&
@@ -850,11 +854,26 @@ const targets = (name, current, exclude = "", allowNew = false) =>
     .join(
       "",
     )}</optgroup><optgroup label="内置动作">${["DIRECT", "REJECT"].map((x) => option(x, x, current)).join("")}</optgroup>${allowNew ? option("__new", "＋ 就地新增策略组", current) : ""}</select>`;
-const tags = (name, selected = [], options = []) =>
-  `<div class="choices">${options.map((tag) => `<label class="choice"><input type="checkbox" name="${name}" value="${esc(tag)}" ${selected.some((x) => x.toLowerCase() === tag.toLowerCase()) ? "checked" : ""}>${esc(tag)}</label>`).join("")}</div>`;
+const tagInput = (name) =>
+  `<input id="f-tags-input" data-tag-field="${name}" aria-label="输入标签" type="text" list="tag-suggestions" placeholder="输入标签，回车添加" autocomplete="off" spellcheck="false"><datalist id="tag-suggestions">${customTags()
+    .map((t) => `<option value="${esc(t)}"></option>`)
+    .join("")}</datalist>`;
+const tags = (name, selected = [], options = []) => {
+  const choices = [
+    ...options,
+    ...selected.filter((t) => !options.some((x) => sameTag(x, t))),
+  ];
+  return `<div class="tag-editor">${tagInput(name)}<div class="choices">${choices
+    .map((tag) => {
+      const matched = state.draft.sources.filter((s) => tagsMatch(s, [tag]));
+      const enabled = matched.filter((s) => s.enabled).length;
+      return `<label class="choice"><input type="checkbox" name="${name}" value="${esc(tag)}" ${selected.some((x) => sameTag(x, tag)) ? "checked" : ""}><span>${esc(tag)}<small class="sub">${matched.length} 个订阅${enabled === matched.length ? "" : enabled ? `（${enabled} 个启用）` : "（已停用）"}</small></span></label>`;
+    })
+    .join("")}</div></div>`;
+};
 const tagEditor = (selected = []) => {
   const display = selected.length ? selected : ["未分类"];
-  return `<div class="tag-editor"><div class="tag-chips">${display.map((tag) => `<span class="tag-chip">${esc(tag)}${tag === "未分类" ? "" : btn("×", "remove-tag", `data-tag="${esc(tag)}" aria-label="移除标签 ${esc(tag)}"`, "tag-remove")} ${tag === "未分类" ? "" : `<input type="hidden" name="tags" value="${esc(tag)}">`}</span>`).join("")}<input id="f-tags-input" type="text" placeholder="输入标签，回车添加" autocomplete="off" spellcheck="false"></div><small class="hint">未分类由系统管理，不能手工输入；无自定义标签时自动归入未分类。</small></div>`;
+  return `<div class="tag-editor"><div class="tag-chips">${display.map((tag) => `<span class="tag-chip">${esc(tag)}${tag === "未分类" ? "" : btn("×", "remove-tag", `data-tag="${esc(tag)}" aria-label="移除标签 ${esc(tag)}"`, "tag-remove")} ${tag === "未分类" ? "" : `<input type="hidden" name="tags" value="${esc(tag)}">`}</span>`).join("")}${tagInput("tags")}</div><small class="hint">未分类由系统管理，不能手工输入；无自定义标签时自动归入未分类。</small></div>`;
 };
 function readForm() {
   const node = $("#drawer form");
@@ -898,6 +917,23 @@ async function closeDrawer(force = false) {
   $("#drawer").close();
   form = null;
   lastFocus?.focus();
+}
+function impactHTML(lines) {
+  return lines.map((line) => `<p>${esc(line)}</p>`).join("");
+}
+function tagImpact(c, source, target) {
+  const affected = c.sources.filter((s) => tagsMatch(s, [source]));
+  const groups = c.groups.filter((g) =>
+    g.tags?.some((t) => sameTag(t, source)),
+  );
+  const unclassified = affected.filter((s) => s.tags.length === 1);
+  const lines = [
+    `关联订阅：${affected.map((s) => s.name).join("、") || "无"}`,
+    `关联策略组：${groups.map((g) => g.name).join("、") || "无"}`,
+  ];
+  if (!target && unclassified.length)
+    lines.push("归入未分类：" + unclassified.map((s) => s.name).join("、"));
+  return `<div class="impact"><strong>影响预览</strong>${impactHTML([...lines, ...impacts(c, changeTag(c, source, target))])}</div>`;
 }
 function renderDrawer() {
   const v = form.value,
@@ -949,8 +985,8 @@ function renderDrawer() {
       field(
         "tags",
         "匹配标签",
-        tags("tags", v.tags || ["未分类"], Model.allTags(c)),
-        "任一标签命中即可；默认选择未分类。",
+        tags("tags", v.tags || [], Model.allTags(c)),
+        "任一标签命中即可。",
       ) +
       `<div class="row wrap tag-actions">${btn("管理标签", "manage-tags", "", "text-button")}</div>` +
       `<div class="impact" id="group-preview"></div><details class="advanced"><summary>额外成员（可选）</summary>${["DIRECT", "REJECT"].map((x) => check("builtins", x, (v.builtins || []).includes(x), x)).join("")}</details>` +
@@ -958,6 +994,14 @@ function renderDrawer() {
         ? `<div class="section-label">自动测速参数</div>${field("url", "测试地址 *", input("url", v.url || "https://www.gstatic.com/generate_204", "url"))}<div class="form-grid">${field("interval", "检查间隔（秒）", input("interval", v.interval ?? 300, "number", 'min="30"'))}${field("tolerance", "容差（毫秒）", input("tolerance", v.tolerance ?? 50, "number", 'min="0"'))}</div>`
         : "") +
       `<p class="small muted">被引用：${v.id ? `${c.rules.filter((r) => r.target === v.id).length} 条分流规则${c.fallback === v.id ? "及兜底规则" : ""}` : "尚未保存"}</p>`;
+  }
+  if (form.type === "tagCreate") {
+    title = "新增标签";
+    body = field(
+      "target",
+      "标签名称 *",
+      input("target", v.target, "text", 'autocomplete="off"'),
+    );
   }
   if (form.type === "tagRename") {
     title = "重命名标签";
@@ -967,7 +1011,7 @@ function renderDrawer() {
       field(
         "target",
         "新标签 *",
-        input("target", v.target, "text", 'maxlength="32" autocomplete="off"'),
+        input("target", v.target, "text", 'autocomplete="off"'),
       ) +
       `<div class="impact"><strong>影响预览</strong><p>订阅 ${c.sources.filter((s) => Model.effectiveTags(s).some((tag) => tag.toLowerCase() === String(v.source).toLowerCase())).length} 个 · 策略组 ${c.groups.filter((g) => (g.tags || []).some((tag) => tag.toLowerCase() === String(v.source).toLowerCase())).length} 个。</p></div>`;
   }
@@ -975,27 +1019,18 @@ function renderDrawer() {
     title = "合并标签";
     subtitle = "合并后原标签将移除，所有引用会一次性更新到草稿。";
     body =
-      field("source", "原标签", tagOptions("source", v.source, v.target)) +
+      field("source", "原标签", tagOptions("source", v.source)) +
       field("target", "目标标签", tagOptions("target", v.target, v.source)) +
-      `<div class="impact"><strong>影响预览</strong><p>订阅 ${c.sources.filter((s) => Model.effectiveTags(s).some((tag) => tag.toLowerCase() === String(v.source).toLowerCase())).length} 个 · 策略组 ${c.groups.filter((g) => (g.tags || []).some((tag) => tag.toLowerCase() === String(v.source).toLowerCase())).length} 个。</p></div>`;
+      tagImpact(c, v.source, v.target);
+    save = "确认合并";
   }
   if (form.type === "tagDelete") {
     title = "删除标签";
-    subtitle = "删除后会从所有订阅和策略组中移除。";
-    const countSources = c.sources.filter((s) =>
-      (s.tags || []).some(
-        (tag) => tag.toLowerCase() === String(v.tag).toLowerCase(),
-      ),
-    ).length;
-    const countGroups = c.groups.filter((g) =>
-      (g.tags || []).some(
-        (tag) => tag.toLowerCase() === String(v.tag).toLowerCase(),
-      ),
-    ).length;
+    subtitle = "只解除关联，策略组不会自动选择未分类。";
     body =
-      field("tag", "要删除的标签", tagOptions("tag", v.tag, "未分类")) +
-      `<div class="impact"><strong>影响预览</strong><p>${countSources} 个订阅、${countGroups} 个策略组。</p><p class="small muted">受影响策略组删除后没有标签时，会自动改为未分类。</p></div>`;
-    save = "继续删除";
+      field("tag", "要删除的标签", tagOptions("tag", v.tag)) +
+      tagImpact(c, v.tag);
+    save = "确认删除";
   }
   if (form.type === "set") {
     title = v.id ? "编辑规则集" : "新增规则集";
@@ -1124,7 +1159,7 @@ function renderDrawer() {
         targets("target", v.target || "", "", true),
       ) +
       (v.target === "__new"
-        ? `<section class="nested-form"><h3>就地新增策略组</h3>${field("newName", "策略组名称 *", input("newName", v.newName, "text", 'maxlength="80"'))}${field("newMode", "选择方式", `<select id="f-newMode" name="newMode">${option("select", "手动选择", v.newMode || "select")}${option("url-test", "自动测速", v.newMode)}</select>`)}${field("newTags", "匹配标签", tags("newTags", v.newTags || ["未分类"], Model.allTags(c)), "任一标签命中即可。")}<p class="small muted">与这条规则一起保存；取消此表单不会创建策略组。自动测速使用默认测试参数，可稍后在策略组中修改。</p></section>`
+        ? `<section class="nested-form"><h3>就地新增策略组</h3>${field("newName", "策略组名称 *", input("newName", v.newName, "text", 'maxlength="80"'))}${field("newMode", "选择方式", `<select id="f-newMode" name="newMode">${option("select", "手动选择", v.newMode || "select")}${option("url-test", "自动测速", v.newMode)}</select>`)}${field("newTags", "匹配标签", tags("newTags", v.newTags || [], Model.allTags(c)), "任一标签命中即可。")}<p class="small muted">与这条规则一起保存；取消此表单不会创建策略组。自动测速使用默认测试参数，可稍后在策略组中修改。</p></section>`
         : "") +
       field(
         "position",
@@ -1240,19 +1275,17 @@ function updateFormPreview() {
   const v = { ...form.value, ...readForm() },
     c = state.draft;
   if (form.type === "source") {
-    const affected = c.groups.filter((g) =>
-      Model.tagsMatch({ ...v }, g.tags || []),
-    );
-    const before = form.value.id
-      ? c.sources.find((s) => s.id === form.value.id)
-      : null;
+    const sources = v.id
+      ? c.sources.map((s) => (s.id === v.id ? v : s))
+      : [...c.sources, v];
+    const lines = impacts(c, { ...c, sources });
     $("#source-impact").innerHTML =
-      `<strong>保存后预计影响</strong><p>${v.enabled ? "来源将供以下组使用：" : "来源将不再供以下组使用："}${affected.map((g) => esc(g.name)).join("、") || "暂无关联策略组"}。</p><p class="muted small">影响只进入草稿，发布后才更新设备配置。</p>`;
+      `<strong>策略组影响</strong>${impactHTML(lines.length ? lines : ["启用订阅数量不变。"])}`;
   }
   if (form.type === "group") {
     const ms = Model.members(c, v);
     $("#group-preview").innerHTML =
-      `<strong>来源预览</strong><p>${ms.map((s) => esc(s.name)).join("、") || "没有启用的订阅"}${v.builtins.length ? " · " + v.builtins.join("、") : ""}</p><p class="small muted">实际节点由客户端加载订阅后获得。</p>${!ms.length && !v.builtins.length ? '<p class="warning-text">可以保存为空的草稿，但检查会阻止发布。</p>' : ""}`;
+      `<strong>当前匹配 ${ms.length} 个启用订阅</strong><p>${ms.map((s) => esc(s.name)).join("、") || "没有启用的订阅"}${v.builtins.length ? " · " + v.builtins.join("、") : ""}</p><p class="small muted">实际节点由客户端加载订阅后获得。</p>${!ms.length && !v.builtins.length ? '<p class="warning-text">可以保存为空的草稿，但检查会阻止发布。</p>' : ""}`;
   }
   if (form.type === "entry")
     $("#entry-preview").innerHTML =
@@ -1290,7 +1323,9 @@ function formError(name, message) {
   }
   const el = $(`#err-${name}`);
   if (el) el.textContent = message;
-  const ctrl = $(`#f-${name}`);
+  const ctrl = ["tags", "newTags"].includes(name)
+    ? $("#f-tags-input")
+    : $(`#f-${name}`);
   if (ctrl) {
     const details = ctrl.closest("details");
     if (details) details.open = true;
@@ -1338,7 +1373,7 @@ function normalizedTags(values, allowSystem = false) {
       }
       continue;
     }
-    if (value.length > 32 || /[\r\n,，\0]/.test(value))
+    if ([...value].length > 32 || /[\r\n,，\0]/.test(value))
       throw new Error("标签不能超过 32 个字符，且不能包含逗号或换行");
     const key = value.toLowerCase();
     if (!seen.has(key)) {
@@ -1412,6 +1447,12 @@ async function saveFormContents() {
   }
   const v = { ...form.value, ...readForm() },
     c = clone(state.draft);
+  const pending = $("#f-tags-input");
+  if (pending?.value.trim())
+    return formError(
+      pending.dataset.tagField,
+      "请按回车添加标签，或清空输入框。",
+    );
   let error = "";
   if (form.type === "base") {
     try {
@@ -1490,103 +1531,32 @@ async function saveFormContents() {
     if (v.id) c.groups = c.groups.map((x) => (x.id === v.id ? item : x));
     else c.groups.push(item);
   }
-  if (form.type === "tagRename") {
-    if (!v.source || v.source === "未分类")
-      return formError("source", "请选择可重命名的自定义标签。");
+  if (["tagRename", "tagCreate"].includes(form.type)) {
     let target;
     try {
       target = normalizedTags([v.target])[0];
     } catch (e) {
       return formError("target", e.message);
     }
-    if (!target || target === "未分类")
-      return formError("target", "请输入新的自定义标签。");
-    if (
-      customTags().some(
-        (tag) =>
-          tag.toLowerCase() === target.toLowerCase() &&
-          tag.toLowerCase() !== v.source.toLowerCase(),
-      )
-    )
-      return formError("target", "目标标签已存在，请使用合并标签。");
-    const sourceKey = v.source.toLowerCase();
-    c.sources = c.sources.map((s) => ({
-      ...s,
-      tags: normalizedTags(
-        (s.tags || []).map((tag) =>
-          tag.toLowerCase() === sourceKey ? target : tag,
-        ),
-      ),
-    }));
-    c.groups = c.groups.map((g) => ({
-      ...g,
-      tags: normalizedTags(
-        (g.tags || []).map((tag) =>
-          tag.toLowerCase() === sourceKey ? target : tag,
-        ),
-        true,
-      ),
-    }));
-  }
-  if (form.type === "tagMerge") {
-    if (
-      !v.source ||
-      !v.target ||
-      v.source === "未分类" ||
-      v.source.toLowerCase() === v.target.toLowerCase()
-    )
-      return formError("source", "请选择两个不同的自定义标签。");
-    const sourceKey = v.source.toLowerCase();
-    c.sources = c.sources.map((s) => ({
-      ...s,
-      tags: normalizedTags(
-        (s.tags || [])
-          .map((tag) => (tag.toLowerCase() === sourceKey ? v.target : tag))
-          .filter((tag) => tag !== "未分类"),
-      ),
-    }));
-    c.groups = c.groups.map((g) => ({
-      ...g,
-      tags: normalizedTags(
-        (g.tags || []).map((tag) =>
-          tag.toLowerCase() === sourceKey ? v.target : tag,
-        ),
-        true,
-      ),
-    }));
-  }
-  if (form.type === "tagDelete") {
-    if (!v.tag || v.tag === "未分类")
-      return formError("tag", "不能删除系统标签未分类。");
-    const sourceKey = v.tag.toLowerCase();
-    const countSources = c.sources.filter((s) =>
-      (s.tags || []).some((tag) => tag.toLowerCase() === sourceKey),
-    ).length;
-    const countGroups = c.groups.filter((g) =>
-      (g.tags || []).some((tag) => tag.toLowerCase() === sourceKey),
-    ).length;
-    if (
-      !(await ask(
-        "确认删除标签？",
-        `将影响 ${countSources} 个订阅、${countGroups} 个策略组；没有其他标签的策略组会自动改为未分类。`,
-        "确认删除",
-        true,
-      ))
-    )
-      return;
-    c.sources = c.sources.map((s) => ({
-      ...s,
-      tags: normalizedTags(
-        (s.tags || []).filter((tag) => tag.toLowerCase() !== sourceKey),
-      ),
-    }));
-    c.groups = c.groups.map((g) => {
-      const next = normalizedTags(
-        (g.tags || []).filter((tag) => tag.toLowerCase() !== sourceKey),
-        true,
+    if (!target) return formError("target", "请输入标签名称。");
+    if (customTags().some((t) => sameTag(t, target) && t !== v.source))
+      return formError(
+        "target",
+        v.source ? "目标标签已存在，请使用合并标签。" : "标签已存在。",
       );
-      return { ...g, tags: next.length ? next : ["未分类"] };
-    });
+    if (form.type === "tagCreate") c.tagNames.push(target);
+    else Object.assign(c, changeTag(c, v.source, target));
+  }
+  if (form.type === "tagMerge" || form.type === "tagDelete") {
+    const source = v.source || v.tag;
+    if (
+      !customTags().includes(source) ||
+      (form.type === "tagMerge" && !v.target) ||
+      (v.target &&
+        (!customTags().includes(v.target) || sameTag(source, v.target)))
+    )
+      return formError("source", "请选择不同的自定义标签。");
+    Object.assign(c, changeTag(c, source, v.target));
   }
   if (form.type === "set") {
     if ((error = validName(v.name, c.sets, v.id)))
@@ -1676,7 +1646,7 @@ async function saveFormContents() {
         id,
         name: v.newName,
         mode: v.newMode,
-        tags: v.newTags || ["未分类"],
+        tags: v.newTags || [],
         builtins: [],
         url: "https://www.gstatic.com/generate_204",
         interval: 300,
@@ -1729,6 +1699,15 @@ async function saveFormContents() {
     if (!state.active) toast("设备授权已保存；尚无活动发布，请先检查并发布。");
     return;
   }
+  const selected =
+    form.type === "rule" && v.newName
+      ? v.newTags
+      : ["source", "group"].includes(form.type)
+        ? v.tags
+        : [];
+  for (const tag of selected || [])
+    if (tag !== "未分类" && !c.tagNames.some((t) => sameTag(t, tag)))
+      c.tagNames.push(tag);
   await commit(c);
   closeDrawer(true);
 }
@@ -1747,7 +1726,7 @@ const newGroup = () =>
   openForm("group", {
     name: "",
     mode: "select",
-    tags: ["未分类"],
+    tags: [],
     builtins: [],
   });
 const newRule = (set = "") =>
@@ -1757,19 +1736,16 @@ const newRule = (set = "") =>
     target: "",
     position: state.draft.rules.length,
   });
-const customTags = () =>
-  Model.allTags(state.draft).filter((tag) => tag !== "未分类");
+const customTags = () => state.draft.tagNames;
 const tagOptions = (name, current, exclude = "") =>
-  `<select id="f-${name}" name="${name}">${Model.allTags(state.draft)
+  `<select id="f-${name}" name="${name}">${customTags()
     .filter((tag) => tag.toLowerCase() !== exclude.toLowerCase())
     .map((tag) => option(tag, tag, current))
     .join("")}</select>`;
 const openTagRename = (source = customTags()[0] || "") =>
   openForm("tagRename", { source, target: "" });
 const openTagMerge = (source = customTags()[0] || "") => {
-  const target =
-    customTags().find((tag) => tag.toLowerCase() !== source.toLowerCase()) ||
-    "未分类";
+  const target = customTags().find((tag) => !sameTag(tag, source));
   openForm("tagMerge", { source, target });
 };
 const openTagDelete = (tag = customTags()[0] || "") =>
@@ -1878,6 +1854,7 @@ async function handleAction(el) {
   }
   if (a === "remove-tag") {
     if (form?.type === "source") {
+      form.value = { ...form.value, ...readForm() };
       form.value.tags = (form.value.tags || []).filter(
         (tag) => tag.toLowerCase() !== String(el.dataset.tag).toLowerCase(),
       );
@@ -1895,13 +1872,20 @@ async function handleAction(el) {
     return;
   }
   if (a === "manage-tags") {
-    if ($("#drawer").open) await closeDrawer(true);
+    if ($("#drawer").open) {
+      await closeDrawer();
+      if ($("#drawer").open) return;
+    }
     page = "sources";
     sourcesTab = "tags";
     query = "";
     tagFilter = "";
     sourceStatus = "";
     render();
+    return;
+  }
+  if (a === "create-tag") {
+    openForm("tagCreate", { target: "" });
     return;
   }
   if (a === "rename-tag") {
@@ -1950,6 +1934,11 @@ async function handleAction(el) {
   if (busy) return;
   if (a === "navigate" || a === "change-go" || a === "fix") {
     if ($("#drawer").open) await closeDrawer(true);
+    if (el.dataset.page === "tags") {
+      sourcesTab = "tags";
+      go("sources");
+      return;
+    }
     go(el.dataset.page);
     if (a === "fix" && id) {
       if (page === "sources")
@@ -2037,28 +2026,22 @@ async function handleAction(el) {
     return;
   }
   if (a === "toggle-source") {
-    const s = c.sources.find((x) => x.id === (id || "s2"));
+    const s = c.sources.find((x) => x.id === id);
     if (!s) {
-      toast("样例订阅已删除，请重置后重试。");
+      toast("订阅已不存在，请刷新。");
       return;
     }
     s.enabled = !s.enabled;
-    await commit(c);
+    const lines = impacts(state.draft, c);
+    await commit(c, lines.length ? lines.join("。") : "已保存到草稿，尚未发布");
     return;
   }
   if (a === "delete-source") {
-    const s = c.sources.find((x) => x.id === id),
-      refs = c.groups
-        .filter((g) => Model.tagsMatch(s, g.tags || []))
-        .map((g) => g.name)
-        .join("、");
+    const s = c.sources.find((x) => x.id === id);
+    const lines = deletionImpact(c, id);
+    lines.push("仅修改草稿，当前发布版本不受影响。");
     if (
-      await ask(
-        `删除订阅“${s.name}”？`,
-        `关联策略组：${refs || "无"}。删除仅保存到草稿；没有来源的策略组会阻止发布。`,
-        "删除订阅",
-        true,
-      )
+      await ask(`删除订阅“${s.name}”？`, lines.join("\n"), "删除订阅", true)
     ) {
       c.sources = c.sources.filter((x) => x.id !== id);
       await commit(c);
@@ -2338,20 +2321,28 @@ document.addEventListener("submit", (event) => {
 document.addEventListener("keydown", (event) => {
   if (
     event.key !== "Enter" ||
-    event.target.id !== "f-tags-input" ||
-    !form ||
-    form.type !== "source"
+    event.isComposing ||
+    !event.target.dataset.tagField ||
+    !form
   )
     return;
   event.preventDefault();
   const value = event.target.value.trim();
   if (!value) return;
+  const name = event.target.dataset.tagField;
   try {
-    form.value.tags = normalizedTags([...(form.value.tags || []), value]);
+    const [tag] = normalizedTags([value]);
+    const existing = customTags().find((t) => sameTag(t, tag));
+    const values = readForm();
+    values[name] = normalizedTags(
+      [...values[name], existing || tag],
+      form.type !== "source",
+    );
+    form.value = { ...form.value, ...values };
     renderDrawer();
     $("#f-tags-input")?.focus();
   } catch (e) {
-    formError("tags", e.message);
+    formError(name, e.message);
   }
 });
 document.addEventListener("input", (event) => {
@@ -2397,10 +2388,15 @@ document.addEventListener("change", (event) => {
     (["entry", "rule"].includes(form.type) && el.name === "type") ||
     (form.type === "rule" && el.name === "target") ||
     (["tagRename", "tagMerge", "tagDelete"].includes(form.type) &&
+      el.matches("select") &&
       ["source", "target", "tag"].includes(el.name))
   ) {
     const values = readForm();
     form.value = { ...form.value, ...values };
+    if (form.type === "tagMerge" && form.value.source === form.value.target)
+      form.value.target = customTags().find(
+        (x) => !sameTag(x, form.value.source),
+      );
     if (form.type === "rule" && el.name === "type") form.value.value = "";
     renderDrawer();
     $(`#f-${el.name}`)?.focus();

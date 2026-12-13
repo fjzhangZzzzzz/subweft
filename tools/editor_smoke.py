@@ -176,8 +176,16 @@ def main():
             original = download(link)
             if b'Purpose-0-ipcidr' not in original or b'Purpose-0-domain' not in original:
                 raise RuntimeError('mixed provider rendering missing')
+            stage = 'independent subscription tags'
+            c['subscriptions'].pop()
+            c['tagNames'].append('unused')
+            draft = api('draft', {'revision': draft['revision'], 'config': c}, 'PUT')
+            if not api('check', {'revision': draft['revision']}, 'POST')['publishable']:
+                raise RuntimeError('empty tag prevented native validation')
+            if download(link) != original:
+                raise RuntimeError('deletion changed active download')
             stage = 'failure isolation and concurrency'
-            c['groups'][0]['pools'], c['groups'][0]['builtins'] = [], []
+            c['groups'][0]['tags'], c['groups'][0]['builtins'] = [], []
             draft = api('draft', {'revision': draft['revision'], 'config': c}, 'PUT')
             if not api('check', {'revision': draft['revision']}, 'POST')['problems']:
                 raise RuntimeError('invalid group accepted')
@@ -198,6 +206,8 @@ def main():
             draft = api('restore', {'revision': draft['revision'], 'number': 1}, 'POST')
             if download(link) != original or api('state')['check'] is not None:
                 raise RuntimeError('restore changed active release or kept check')
+            if draft['config']['tagNames'] != ['quality', 'quota']:
+                raise RuntimeError('restored tag catalog differs')
             stage = 'CLI backup and recovery'
             if managed:
                 subprocess.run(managed_exec('sh', '-c', 'if [ -f /tmp/subweft-app.pid ]; then kill "$(cat /tmp/subweft-app.pid)"; fi'),
@@ -213,7 +223,7 @@ def main():
             if download(link) != original:
                 raise RuntimeError('recovered content differs')
             report = {'editor_smoke': 'passed', 'packaged_build': json.loads(subprocess.check_output([str(app), 'version'], text=True)),
-                      'checks': ['OIDC', 'CSRF', 'native-check', 'mixed-providers', 'publish', 'failure-preserves-active',
+                      'checks': ['OIDC', 'CSRF', 'native-check', 'mixed-providers', 'independent-tags', 'publish', 'failure-preserves-active',
                                  '50-downloads-10-concurrent', 'pause-resume', 'token-rotation', 'restore-to-draft', 'CLI-backup-restore']}
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

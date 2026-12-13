@@ -4,7 +4,7 @@
 
 [English](README.en.md) · [产品设计](docs/design.md) · [支持矩阵](docs/support-matrix.md) · [人工验收](docs/human-acceptance.md)
 
-当前正式版：**v0.4.1**。包含订阅标签模型、一次性订阅池迁移和标签管理页；不表示真实客户端或生产切换已经通过。
+当前正式版 **v0.5.0**。删除订阅可保留标签和策略组选择，编辑前可查看影响。升级前请阅读[迁移和回退说明](docs/status.md)。
 
 ## 使用方式
 

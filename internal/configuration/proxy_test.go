@@ -8,7 +8,7 @@ import (
 func TestSubscriptionProxyRoundTrip(t *testing.T) {
 	for _, proxy := range []string{"", "DIRECT", "REJECT", "route"} {
 		t.Run("proxy="+proxy, func(t *testing.T) {
-			c := Config{Fallback: "DIRECT", Subscriptions: []Subscription{{ID: "source", Name: "Source", URL: "https://example.com/sub", Tags: []string{"高质量"}, Enabled: true, Interval: 3600, Proxy: proxy}}, Groups: []Group{{ID: "route", Name: "Route", Type: "select", Builtins: []string{"DIRECT"}}}}
+			c := Config{TagNames: []string{"高质量"}, Fallback: "DIRECT", Subscriptions: []Subscription{{ID: "source", Name: "Source", URL: "https://example.com/sub", Tags: []string{"高质量"}, Enabled: true, Interval: 3600, Proxy: proxy}}, Groups: []Group{{ID: "route", Name: "Route", Type: "select", Builtins: []string{"DIRECT"}}}}
 			data, err := Render(c, false)
 			if err != nil {
 				t.Fatal(err)

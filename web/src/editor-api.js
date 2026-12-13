@@ -16,7 +16,7 @@ const errors = {
   invalid_import_type: "导入字段类型错误，请检查布尔值、数值和字符串。",
   multiple_yaml_documents: "仅支持单个 YAML 配置文档。",
   invalid_tag: "标签格式错误；不能使用未分类、逗号或控制字符。",
-  unknown_tag: "策略组引用了不存在的标签，请先在订阅中添加该标签。",
+  unknown_tag: "引用的标签不存在，请核对标签清单后重试。",
   tag_limit: "标签数量或长度超出限制。",
   initial_import_only: "首次导入仅适用于尚未编辑或发布的空配置。",
   conflict: "草稿或设备已被其他操作修改。输入已保留，请关闭表单后刷新并核对。",
@@ -83,11 +83,16 @@ function baseView(base = {}) {
 }
 function view(c) {
   return {
+    tagNames: c.tagNames || [],
     sources: (c.subscriptions || []).map((s) => ({
       ...s,
       health: s.healthCheck,
     })),
-    groups: (c.groups || []).map((g) => ({ ...g, mode: g.type })),
+    groups: (c.groups || []).map((g) => ({
+      ...g,
+      builtins: g.builtins || [],
+      mode: g.type,
+    })),
     sets: (c.ruleSets || []).map((s) => ({ ...s, entries: s.entries || [] })),
     rules: c.rules || [],
     fallback: c.fallback,
@@ -96,6 +101,7 @@ function view(c) {
 }
 export function emptyConfig() {
   return {
+    tagNames: [],
     sources: [],
     groups: [],
     sets: [],
@@ -106,6 +112,7 @@ export function emptyConfig() {
 }
 export function toServer(c) {
   return {
+    tagNames: c.tagNames,
     subscriptions: c.sources.map((s) => ({
       id: s.id,
       name: s.name,

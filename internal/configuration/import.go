@@ -329,7 +329,7 @@ func (s *Service) Import(ctx context.Context, revision int, content string) (Dra
 	if d.Draft.Revision != revision {
 		return Draft{}, domain.ErrConflict
 	}
-	if d.Active != 0 || len(d.Draft.Config.Subscriptions)+len(d.Draft.Config.Groups)+len(d.Draft.Config.RuleSets)+len(d.Draft.Config.Rules) > 0 {
+	if d.Active != 0 || len(d.Draft.Config.TagNames) > 0 || len(d.Draft.Config.Subscriptions)+len(d.Draft.Config.Groups)+len(d.Draft.Config.RuleSets)+len(d.Draft.Config.Rules) > 0 {
 		return Draft{}, domain.Invalid("initial_import_only", "import")
 	}
 	d.Draft = Draft{Revision: revision + 1, Config: c}

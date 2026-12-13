@@ -59,6 +59,7 @@ func TestEditorAuthorizationDraftAndRemovedRoutes(t *testing.T) {
 	if code, _ = h.request(t, "PUT", "/api/v1/draft", state.Draft, false); code != 403 {
 		t.Fatal("CSRF missing accepted")
 	}
+	state.Draft.Config.TagNames = []string{"高质量"}
 	state.Draft.Config.Subscriptions = append(state.Draft.Config.Subscriptions, configuration.Subscription{ID: "subscription", Name: "Provider", URL: "https://example.com/fixture-secret", Enabled: true, Tags: []string{"高质量"}, Interval: 3600, Proxy: "DIRECT"})
 	if code, _ = h.request(t, "PUT", "/api/v1/draft", state.Draft, true); code != 200 {
 		t.Fatal("draft save failed")

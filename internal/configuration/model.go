@@ -8,6 +8,7 @@ type Draft struct {
 }
 
 type Config struct {
+	TagNames      []string       `json:"tagNames,omitzero"`
 	Subscriptions []Subscription `json:"subscriptions"`
 	Groups        []Group        `json:"groups"`
 	RuleSets      []RuleSet      `json:"ruleSets"`

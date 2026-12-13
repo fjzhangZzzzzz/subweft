@@ -2,7 +2,7 @@
 
 A personal and household **Mihomo configuration editor**. [中文](README.md)
 
-Current release: **v0.4.1**, implementing subscription tags and one-time migration from the former fixed pools.
+Current release **v0.5.0** preserves tags and group selections when a subscription is removed. Back up the database and retain the matching external key before upgrading.
 
 Maintain subscriptions, policy groups, purpose-based rule sets and ordered routing rules through structured forms. Review a redacted Git-style diff, run the pinned native validator, and explicitly publish. Devices download the active immutable release through independent authorizations.
 

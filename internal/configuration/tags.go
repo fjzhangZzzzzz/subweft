@@ -13,6 +13,8 @@ const (
 	maxTagsPerSubscription = 10
 	maxTagLength           = 32
 	maxDistinctTags        = 100
+	// A pre-catalog draft can contain 100 subscriptions with ten distinct tags each.
+	maxCatalogTags = 100 * maxTagsPerSubscription
 )
 
 func normalizeTag(value string) (string, error) {
@@ -86,17 +88,24 @@ func tagsMatch(s Subscription, selected []string) bool {
 	return false
 }
 
-func allTags(c Config) []string {
+// withTagNames reconstructs a pre-catalog snapshot without mutating the stored release.
+func withTagNames(c Config) Config {
+	c.TagNames = []string{}
 	seen := map[string]bool{SystemUnclassifiedTag: true}
-	out := []string{SystemUnclassifiedTag}
-	for _, s := range c.Subscriptions {
-		for _, tag := range effectiveTags(s) {
+	add := func(tags []string) {
+		for _, tag := range tags {
 			key := strings.ToLower(tag)
 			if !seen[key] {
 				seen[key] = true
-				out = append(out, tag)
+				c.TagNames = append(c.TagNames, tag)
 			}
 		}
 	}
-	return out
+	for _, s := range c.Subscriptions {
+		add(s.Tags)
+	}
+	for _, g := range c.Groups {
+		add(g.Tags)
+	}
+	return c
 }

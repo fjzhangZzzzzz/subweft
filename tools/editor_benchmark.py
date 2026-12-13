@@ -30,13 +30,13 @@ def summary(values):
 
 
 def config(base, sources, groups, sets, entries):
-    return {"base": base, "fallback": "g0",
+    return {"base": base, "fallback": "g0", "tagNames": ["quality", "quota"],
             "subscriptions": [{"id": f"s{i}", "name": f"Subscription-{i}",
                                "url": f"https://source-{i}.example.com/subscription", "enabled": True,
-                               "pool": "quality" if i % 2 else "quota", "interval": 3600,
+                               "tags": ["quality" if i % 2 else "quota"], "interval": 3600,
                                "prefix": "", "healthCheck": False, "proxy": "DIRECT"} for i in range(sources)],
             "groups": [{"id": f"g{i}", "name": f"Group-{i}", "type": "select",
-                        "pools": ["quality", "quota"], "builtins": ["DIRECT"]} for i in range(groups)],
+                        "tags": ["quality", "quota"], "builtins": ["DIRECT"]} for i in range(groups)],
             "ruleSets": [{"id": f"set{i}", "name": f"Purpose-{i}", "kind": "local",
                           "entries": [{"id": f"e{i}_{j}", "type": "suffix",
                                        "value": f"entry-{i}-{j}.example.com"}

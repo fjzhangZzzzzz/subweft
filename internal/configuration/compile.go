@@ -76,6 +76,17 @@ func ValidateFields(c Config) error {
 		names[kind+name] = true
 		return nil
 	}
+	knownTags := map[string]bool{SystemUnclassifiedTag: true}
+	if len(c.TagNames) > maxCatalogTags {
+		return domain.Invalid("tag_limit", "tagNames")
+	}
+	for _, tag := range c.TagNames {
+		value, err := normalizeTag(tag)
+		if err != nil || value != tag || knownTags[strings.ToLower(tag)] {
+			return domain.Invalid("invalid_tag", "tagNames")
+		}
+		knownTags[strings.ToLower(tag)] = true
+	}
 	for _, s := range c.Subscriptions {
 		if e := object(s.ID, s.Name, "subscriptions"); e != nil {
 			return e
@@ -83,17 +94,20 @@ func ValidateFields(c Config) error {
 		if !validURL(s.URL) {
 			return domain.Invalid("invalid_url", "subscriptions.url")
 		}
-		if _, err := NormalizeTags(s.Tags, false); err != nil {
+		normalized, err := NormalizeTags(s.Tags, false)
+		if err != nil {
 			return err
+		}
+		if len(normalized) != len(s.Tags) {
+			return domain.Invalid("invalid_tag", "subscriptions.tags")
+		}
+		for _, tag := range s.Tags {
+			if !knownTags[strings.ToLower(tag)] {
+				return domain.Invalid("unknown_tag", "subscriptions.tags")
+			}
 		}
 		if !interval(s.Interval) || len(s.Prefix) > 240 || strings.ContainsFunc(s.Prefix, unicode.IsControl) {
 			return domain.Invalid("invalid_provider_options", "subscriptions")
-		}
-	}
-	knownTags := map[string]bool{strings.ToLower(SystemUnclassifiedTag): true}
-	for _, s := range c.Subscriptions {
-		for _, tag := range s.Tags {
-			knownTags[strings.ToLower(tag)] = true
 		}
 	}
 	for _, g := range c.Groups {
@@ -290,7 +304,7 @@ func Clone(c Config) Config {
 	return out
 }
 func Default() Config {
-	return Config{Subscriptions: []Subscription{}, Groups: []Group{}, RuleSets: []RuleSet{}, Rules: []Rule{}, Fallback: "DIRECT", Base: map[string]any{"mixed-port": 7890, "allow-lan": false, "mode": "rule", "dns": map[string]any{"enable": true, "enhanced-mode": "fake-ip", "nameserver": []any{"https://dns.alidns.com/dns-query"}}}}
+	return Config{TagNames: []string{}, Subscriptions: []Subscription{}, Groups: []Group{}, RuleSets: []RuleSet{}, Rules: []Rule{}, Fallback: "DIRECT", Base: map[string]any{"mixed-port": 7890, "allow-lan": false, "mode": "rule", "dns": map[string]any{"enable": true, "enhanced-mode": "fake-ip", "nameserver": []any{"https://dns.alidns.com/dns-query"}}}}
 }
 
 // RenderDiff marks changed secrets without exposing them or a reusable fingerprint.
