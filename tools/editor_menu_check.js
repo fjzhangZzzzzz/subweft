@@ -6,8 +6,9 @@ async page => {
     const response = await route.fetch();
     const state = await response.json();
     const c = state.draft.config;
-    c.subscriptions = [1,2].map(n=>({id:'s'+n,name:'测试订阅'+n,url:'https://example.com/sub',pool:'测试池',enabled:true,interval:3600,healthCheck:true}));
-    c.groups = [1,2].map(n=>({id:'g'+n,name:'测试策略'+n,type:'select',pools:['测试池'],builtins:['DIRECT'],interval:300}));
+    c.tagNames = ['测试标签'];
+    c.subscriptions = [1,2].map(n=>({id:'s'+n,name:'测试订阅'+n,url:'https://example.com/sub',tags:['测试标签'],enabled:true,interval:3600,healthCheck:true}));
+    c.groups = [1,2].map(n=>({id:'g'+n,name:'测试策略'+n,type:'select',tags:['测试标签'],members:['DIRECT'],interval:300}));
     c.ruleSets = [1,2].map(n=>({id:'r'+n,name:'测试规则集'+n,kind:'local',entries:[]}));
     c.rules = [1,2].map(n=>({id:'rule'+n,type:'DOMAIN',value:'example.com',target:'DIRECT'}));
     state.devices = [1,2].map(n=>({id:'d'+n,name:'测试设备'+n,state:'active',revision:1}));

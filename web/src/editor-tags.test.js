@@ -8,9 +8,9 @@ const config = {
     { id: "2", name: "乙", tags: ["B"], enabled: true },
   ],
   groups: [
-    { id: "g", name: "组", tags: ["A"], builtins: [] },
-    { id: "u", name: "默认", tags: ["未分类"], builtins: ["DIRECT"] },
-    { id: "m", name: "多", tags: ["A", "B"], builtins: [] },
+    { id: "g", name: "组", tags: ["A"], members: [] },
+    { id: "u", name: "默认", tags: ["未分类"], members: ["DIRECT"] },
+    { id: "m", name: "多", tags: ["A", "B"], members: [] },
   ],
 };
 test("删除标签保留空选择，并显示未分类新增订阅", () => {
@@ -35,7 +35,7 @@ test("多标签命中只计一次，内置成员保留时不阻止发布", () =>
   const before = {
     ...config,
     sources: [{ ...config.sources[0], tags: ["A", "B"] }],
-    groups: [{ ...config.groups[2], builtins: ["REJECT"] }],
+    groups: [{ ...config.groups[2], members: ["REJECT"] }],
   };
   assert.equal(members(before, before.groups[0]).length, 1);
   assert.deepEqual(impacts(before, changeTag(before, "A")), []);

@@ -1,6 +1,6 @@
 # 文档导航
 
-当前正式版 v0.5.0 支持[独立订阅标签](adr/0013-independent-subscription-tags.md)，删除订阅后保留标签和策略组选择。本次发布不包含部署操作。
+v0.6.0 新增[有序策略组成员与节点过滤](adr/0014-group-members-and-filters.md)，沿用[独立订阅标签](adr/0013-independent-subscription-tags.md)。首次启动会将草稿升级到文档版本 4，详见[升级和回退步骤](status.md)及[配置示例](human-acceptance.md#策略组增强)。
 
 - [菜单交互验证](menu-interaction-review.md)：菜单关闭、键盘焦点及手机导航。
 - [登录页视觉评审](login-visual-review.md)：黑白共享样式、响应式登录与验证边界。

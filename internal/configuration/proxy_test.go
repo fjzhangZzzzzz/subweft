@@ -1,14 +1,15 @@
 package configuration
 
 import (
-	"go.yaml.in/yaml/v3"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestSubscriptionProxyRoundTrip(t *testing.T) {
 	for _, proxy := range []string{"", "DIRECT", "REJECT", "route"} {
 		t.Run("proxy="+proxy, func(t *testing.T) {
-			c := Config{TagNames: []string{"高质量"}, Fallback: "DIRECT", Subscriptions: []Subscription{{ID: "source", Name: "Source", URL: "https://example.com/sub", Tags: []string{"高质量"}, Enabled: true, Interval: 3600, Proxy: proxy}}, Groups: []Group{{ID: "route", Name: "Route", Type: "select", Builtins: []string{"DIRECT"}}}}
+			c := Config{TagNames: []string{"高质量"}, Fallback: "DIRECT", Subscriptions: []Subscription{{ID: "source", Name: "Source", URL: "https://example.com/sub", Tags: []string{"高质量"}, Enabled: true, Interval: 3600, Proxy: proxy}}, Groups: []Group{{ID: "route", Name: "Route", Type: "select", Members: []string{"DIRECT"}}}}
 			data, err := Render(c, false)
 			if err != nil {
 				t.Fatal(err)
@@ -40,13 +41,10 @@ func TestSubscriptionProxyRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			data, err = Render(imported, false)
-			if proxy == "route" {
-				if err == nil {
-					t.Fatal("imported fallback tag should expose the self-referential provider route for review")
-				}
-				return
+			if len(imported.Groups[0].Tags) != 0 {
+				t.Fatal("a group without use must not acquire any sources")
 			}
+			data, err = Render(imported, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -55,7 +53,7 @@ func TestSubscriptionProxyRoundTrip(t *testing.T) {
 			if _, err := Render(c, false); err == nil {
 				t.Fatal("unknown explicit proxy accepted")
 			}
-			c.Groups[0].Builtins = nil
+			c.Groups[0].Members = []string{}
 			c.Groups[0].Tags = []string{"高质量"}
 			c.Subscriptions[0].Proxy = "route"
 			if _, err := Render(c, false); err == nil {

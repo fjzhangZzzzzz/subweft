@@ -20,6 +20,12 @@ type Problem struct {
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 
+const (
+	maxGroups        = 100
+	maxSubscriptions = 100
+	maxMembers       = maxGroups - 1 + 2 // Other groups plus DIRECT and REJECT.
+)
+
 func validName(s string) bool {
 	return s != "" && len(s) <= 240 && strings.TrimSpace(s) == s && !strings.ContainsAny(s, ",\r\n") && s != "DIRECT" && s != "REJECT" && s != "GLOBAL" && !strings.ContainsFunc(s, unicode.IsControl)
 }
@@ -60,13 +66,13 @@ func ValidateFields(c Config) error {
 	if err := validateDNS(c.Base); err != nil {
 		return err
 	}
-	if len(c.Subscriptions) > 100 || len(c.Groups) > 100 || len(c.RuleSets) > 300 || len(c.Rules) > 5000 {
+	if len(c.Subscriptions) > maxSubscriptions || len(c.Groups) > maxGroups || len(c.RuleSets) > 300 || len(c.Rules) > 5000 {
 		return domain.Invalid("configuration_limit", "config")
 	}
 	ids := map[string]bool{}
 	names := map[string]bool{}
 	object := func(id, name, kind string) error {
-		if !identifier.MatchString(id) || ids[id] {
+		if !identifier.MatchString(id) || ids[id] || (kind == "groups" && (id == "DIRECT" || id == "REJECT")) {
 			return domain.Invalid("invalid_or_duplicate_id", kind)
 		}
 		ids[id] = true
@@ -117,7 +123,16 @@ func ValidateFields(c Config) error {
 		if g.Type != "select" && g.Type != "url-test" {
 			return domain.Invalid("unsupported_group_type", "groups.type")
 		}
-		if len(g.Tags) > maxDistinctTags || len(g.Builtins) > 2 {
+		if !g.Filter.valid() {
+			return domain.Invalid("invalid_group_filter", "groups.filter")
+		}
+		if !g.ExcludeFilter.valid() {
+			return domain.Invalid("invalid_group_exclude_filter", "groups.excludeFilter")
+		}
+		if g.filtered() && len(g.Members) != 0 {
+			return domain.Invalid("filter_requires_subscription_only", "groups.members")
+		}
+		if len(g.Tags) > maxDistinctTags || len(g.Members) > maxMembers || g.Builtins != nil {
 			return domain.Invalid("invalid_members", "groups")
 		}
 		seen := map[string]bool{}
@@ -136,11 +151,12 @@ func ValidateFields(c Config) error {
 			}
 			seen[key] = true
 		}
-		for _, b := range g.Builtins {
-			if (b != "DIRECT" && b != "REJECT") || seen[b] {
-				return domain.Invalid("invalid_builtin", "groups.builtins")
+		clear(seen)
+		for _, id := range g.Members {
+			if !identifier.MatchString(id) || seen[id] {
+				return domain.Invalid("invalid_members", "groups.members")
 			}
-			seen[b] = true
+			seen[id] = true
 		}
 		if g.Type == "url-test" && (!validURL(g.URL) || g.Interval < 30 || g.Interval > 86400 || g.Tolerance < 0 || g.Tolerance > 60000) {
 			return domain.Invalid("invalid_test_options", "groups")
@@ -212,8 +228,19 @@ func Problems(c Config) []Problem {
 	generated := map[string]bool{}
 	for _, g := range c.Groups {
 		targets[g.ID] = g.Name
-		members := len(g.Builtins)
+	}
+	for _, g := range c.Groups {
+		members := len(g.Members)
+		for _, id := range g.Members {
+			if targets[id] == "" {
+				add("groups."+g.ID, g.Name+" 引用的策略组不存在")
+			}
+		}
 		for _, s := range c.Subscriptions {
+			// Mihomo creates a same-named internal provider for explicit proxies.
+			if s.Enabled && len(g.Members) > 0 && s.Name == g.Name {
+				add("groups."+g.ID, "含显式成员的策略组「"+g.Name+"」与启用订阅重名，请修改名称")
+			}
 			if s.Enabled && tagsMatch(s, g.Tags) {
 				members++
 			}
@@ -227,29 +254,8 @@ func Problems(c Config) []Problem {
 			add("subscriptions."+s.ID, s.Name+" 的拉取代理不存在")
 		}
 	}
-	// A provider must never require a group that depends on that provider to fetch itself.
-	var visit func(string, map[string]bool) bool
-	visit = func(id string, path map[string]bool) bool {
-		if path[id] {
-			return true
-		}
-		path[id] = true
-		defer delete(path, id)
-		for _, g := range c.Groups {
-			if g.ID == id {
-				for _, s := range c.Subscriptions {
-					if s.Enabled && tagsMatch(s, g.Tags) && s.Proxy != "" && s.Proxy != "DIRECT" && s.Proxy != "REJECT" && visit(s.Proxy, path) {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-	for _, g := range c.Groups {
-		if visit(g.ID, map[string]bool{}) {
-			add("groups."+g.ID, g.Name+" 的订阅拉取代理存在循环依赖")
-		}
+	if cycle := dependencies(c).cycle(); cycle != nil {
+		add(cycle.Field, "循环依赖："+cycle.Message)
 	}
 	for _, s := range c.RuleSets {
 		sets[s.ID] = s
@@ -386,8 +392,22 @@ func Render(c Config, redact bool) ([]byte, error) {
 		if len(use) > 0 {
 			item["use"] = use
 		}
-		if len(g.Builtins) > 0 {
-			item["proxies"] = g.Builtins
+		if len(g.Members) > 0 {
+			proxies := make([]string, 0, len(g.Members))
+			for _, id := range g.Members {
+				proxies = append(proxies, targets[id])
+			}
+			item["proxies"] = proxies
+		}
+		if g.Filter != "" {
+			item["filter"] = g.Filter
+		}
+		if g.ExcludeFilter != "" {
+			item["exclude-filter"] = g.ExcludeFilter
+		}
+		if g.filtered() {
+			// The native default COMPATIBLE can connect directly when nothing matches.
+			item["empty-fallback"] = "REJECT"
 		}
 		if g.Type == "url-test" {
 			item["url"] = g.URL

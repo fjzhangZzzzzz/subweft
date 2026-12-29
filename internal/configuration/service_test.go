@@ -40,7 +40,7 @@ func fixture() Config {
 	c := Default()
 	c.TagNames = []string{"高质量"}
 	c.Subscriptions = []Subscription{{ID: "s1", Name: "主力订阅", URL: "https://subscription.example.com/config", Enabled: true, Tags: []string{"高质量"}, Interval: 3600, Proxy: "DIRECT"}}
-	c.Groups = []Group{{ID: "g1", Name: "AI", Type: "select", Tags: []string{"高质量"}, Builtins: []string{}}}
+	c.Groups = []Group{{ID: "g1", Name: "AI", Type: "select", Tags: []string{"高质量"}, Members: []string{}}}
 	c.RuleSets = []RuleSet{{ID: "set1", Name: "AI", Kind: "local", Entries: []Entry{{ID: "e1", Type: "suffix", Value: "example.com"}, {ID: "e2", Type: "ip", Value: "192.0.2.0/24"}}}}
 	c.Rules = []Rule{{ID: "r1", Type: "RULE-SET", Value: "set1", Target: "g1", NoResolve: true}}
 	c.Fallback = "DIRECT"
@@ -464,7 +464,7 @@ func TestIndependentTagsRoundTripAndValidation(t *testing.T) {
 		t.Fatal("undeclared group tag accepted")
 	}
 	d.Config.Groups[0].Tags = []string{}
-	d.Config.Groups[0].Builtins = []string{"REJECT"}
+	d.Config.Groups[0].Members = []string{"REJECT"}
 	d, err = s.Save(ctx, d)
 	if err != nil {
 		t.Fatal(err)

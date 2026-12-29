@@ -8,6 +8,14 @@ import {
   sameTag,
 } from "./editor-tags.js";
 import {
+  blockedTargets,
+  builtins,
+  groupSummary,
+  parentGroups,
+  replaceGroup,
+  targetName,
+} from "./editor-groups.js";
+import {
   closeMenus,
   closeNavigation,
   openNavigation,
@@ -41,13 +49,7 @@ const Model = (() => {
       note: "新增订阅和分流后检查并发布",
       config: emptyConfig(),
     };
-  const targetName = (c, id) => c.groups.find((g) => g.id === id)?.name || id;
-  const tagName = (x) => x || "未分类";
   const allTags = (c) => ["未分类", ...c.tagNames];
-  const groupSources = (g) =>
-    [(g.tags || []).map(tagName).join("、"), ...g.builtins]
-      .filter(Boolean)
-      .join("、") || "尚未选择来源";
   const diffs = (s) => {
     const before = active(s).config,
       after = s.draft,
@@ -70,7 +72,7 @@ const Model = (() => {
           let detail = "";
           if (key === "sources")
             detail = `${(item.tags?.length ? item.tags : ["未分类"]).join("、")} · ${item.enabled ? "已启用" : "已禁用"}`;
-          if (key === "groups") detail = groupSources(item);
+          if (key === "groups") detail = groupSummary(after, item, old);
           if (key === "sets")
             detail =
               item.kind === "local"
@@ -167,14 +169,22 @@ const Model = (() => {
           page: "sources",
           id: s.id,
         });
-    for (const g of c.groups)
-      if (!members(c, g).length && !g.builtins.length)
+    for (const g of c.groups) {
+      if (g.members.some((id) => !targets.has(id)))
         errors.push({
-          text: `${g.name} 没有启用的来源或成员`,
-          hint: "添加或选择订阅标签，或调整策略组来源。",
+          text: `${g.name} 引用了不存在的策略组`,
+          hint: "请移除或替换缺失的成员。",
           page: "groups",
           id: g.id,
         });
+      if (!members(c, g).length && !g.members.length)
+        errors.push({
+          text: `${g.name} 没有启用的来源或成员`,
+          hint: "请选择匹配启用订阅的标签，或添加策略成员。",
+          page: "groups",
+          id: g.id,
+        });
+    }
     const generated = new Set();
     for (const set of c.sets) {
       const names =
@@ -272,8 +282,6 @@ const Model = (() => {
     effectiveTags,
     tagsMatch,
     allTags,
-    tagName,
-    groupSources,
     diffs,
     validate,
     entryError,
@@ -571,22 +579,20 @@ function pageHTML() {
     return (
       heading(
         "策略组",
-        "通过标签选择订阅来源，再决定如何选择节点。",
+        "可引用其他策略组，或通过标签选择订阅来源。",
         btn(icon("plus") + "新增策略组", "new-group", "", "primary"),
       ) +
       rowsTable(
-        ["名称", "选择方式", "来源", "被引用", "操作"],
+        ["名称", "选择方式", "成员与来源", "被引用", "操作"],
         c.groups
           .map((g) => {
-            const refs =
-                c.rules.filter((r) => r.target === g.id).length +
-                (c.fallback === g.id ? 1 : 0),
-              empty = !Model.members(c, g).length && !g.builtins.length;
-            return `<tr><td><strong>${esc(g.name)}</strong>${empty ? '<span class="sub warning-text">没有启用的来源或成员</span>' : ""}</td><td data-label="选择方式">${g.mode === "select" ? "手动选择" : "自动测速"}</td><td data-label="来源">${esc(Model.groupSources(g))}<span class="sub">${Model.members(c, g).length} 个启用订阅${g.builtins.length ? ` · ${g.builtins.length} 个内置成员` : ""}</span></td><td data-label="被引用">${refs} 条规则${c.fallback === g.id ? "（含兜底）" : ""}</td><td class="actions">${btn("编辑", "edit-group", `data-id="${g.id}"`)}${menu(g.name, [btn("删除", "delete-group", `data-id="${g.id}"`, "danger")])}</td></tr>`;
+            const count = Model.members(c, g).length,
+              empty = !count && !g.members.length;
+            return `<tr><td><strong>${esc(g.name)}</strong>${empty ? '<span class="sub warning-text">没有启用的来源或成员</span>' : ""}</td><td data-label="选择方式">${g.mode === "select" ? "手动选择" : "自动测速"}</td><td data-label="成员与来源">${esc(groupSummary(c, g))}${g.tags?.length ? `<span class="sub">${count} 个启用订阅</span>` : ""}</td><td data-label="被引用">${referenceSummary(c, g.id)}</td><td class="actions">${btn("编辑", "edit-group", `data-id="${g.id}"`)}${menu(g.name, [btn("删除", "delete-group", `data-id="${g.id}"`, "danger")])}</td></tr>`;
           })
           .join(""),
       ) +
-      `<p class="page-note">策略组选择多个标签时按“任一标签命中”匹配订阅。策略组不嵌套，不需要逐一选择订阅内的节点。</p>`
+      `<p class="page-note">策略成员排在订阅节点前。手动选择组在没有有效历史选择时使用首项。节点名称过滤仅用于纯订阅组。</p>`
     );
   if (page === "rules") {
     const visible = c.rules
@@ -844,16 +850,26 @@ const option = (value, label, current) =>
 const input = (name, value = "", type = "text", extra = "") =>
   `<input id="f-${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}>`;
 const field = (name, label, control, hint = "") =>
-  `<div class="field" data-field="${name}"><label for="f-${name}">${label}</label>${control}${hint ? `<small class="hint">${hint}</small>` : ""}<small class="field-error" id="err-${name}"></small></div>`;
+  `<div class="field" data-field="${name}"><label for="f-${["tags", "newTags"].includes(name) ? "tags-input" : name}">${label}</label>${control}${hint ? `<small class="hint">${hint}</small>` : ""}<small class="field-error" id="err-${name}"></small></div>`;
 const check = (name, label, checked, value = "on") =>
   `<label class="check"><input name="${name}" type="checkbox" value="${esc(value)}" ${checked ? "checked" : ""}>${label}</label>`;
-const targets = (name, current, exclude = "", allowNew = false) =>
-  `<select id="f-${name}" name="${name}">${option("", name === "proxy" ? "跟随客户端路由（不指定）" : "请选择目标", current)}<optgroup label="策略组">${state.draft.groups
-    .filter((g) => g.id !== exclude)
+const targets = (name, current, blocked = new Set(), allowNew = false) => {
+  const prompt =
+    name === "proxy"
+      ? "跟随客户端路由（不指定）"
+      : name === "members"
+        ? "选择策略组或内置策略"
+        : "请选择目标";
+  return `<select id="f-${name}" name="${name === "members" ? "pendingMember" : name}">${option("", prompt, current)}<optgroup label="策略组">${state.draft.groups
+    .filter((g) => !blocked.has(g.id))
     .map((g) => option(g.id, g.name, current))
+    .join("")}</optgroup><optgroup label="内置策略">${builtins
+    .filter((x) => !blocked.has(x))
+    .map((x) => option(x, x, current))
     .join(
       "",
-    )}</optgroup><optgroup label="内置动作">${["DIRECT", "REJECT"].map((x) => option(x, x, current)).join("")}</optgroup>${allowNew ? option("__new", "＋ 就地新增策略组", current) : ""}</select>`;
+    )}</optgroup>${allowNew ? option("__new", "＋ 就地新增策略组", current) : ""}</select>`;
+};
 const tagInput = (name) =>
   `<input id="f-tags-input" data-tag-field="${name}" aria-label="输入标签" type="text" list="tag-suggestions" placeholder="输入标签，回车添加" autocomplete="off" spellcheck="false"><datalist id="tag-suggestions">${customTags()
     .map((t) => `<option value="${esc(t)}"></option>`)
@@ -880,8 +896,12 @@ function readForm() {
   if (!node) return {};
   const fd = new FormData(node),
     out = Object.fromEntries(fd);
-  for (const name of ["tags", "builtins", "newTags"])
-    out[name] = fd.getAll(name);
+  const tagField = node.querySelector("[data-tag-field]")?.dataset.tagField;
+  if (tagField) out[tagField] = fd.getAll(tagField);
+  if (node.querySelector("#f-members")) {
+    out.members = fd.getAll("members");
+    out.pendingMember = fd.get("pendingMember") || "";
+  }
   for (const name of ["enabled", "health", "noResolve"])
     out[name] = fd.has(name);
   return out;
@@ -935,6 +955,163 @@ function tagImpact(c, source, target) {
     lines.push("归入未分类：" + unclassified.map((s) => s.name).join("、"));
   return `<div class="impact"><strong>影响预览</strong>${impactHTML([...lines, ...impacts(c, changeTag(c, source, target))])}</div>`;
 }
+function referenceSummary(c, id) {
+  const rules =
+    c.rules.filter((r) => r.target === id).length + Number(c.fallback === id);
+  const parents = parentGroups(c, id).length;
+  const proxies = c.sources.filter((s) => s.proxy === id).length;
+  return (
+    [
+      parents && `${parents} 个父组`,
+      rules && `${rules} 条规则${c.fallback === id ? "（含兜底）" : ""}`,
+      proxies && `${proxies} 个订阅拉取代理`,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "暂无引用"
+  );
+}
+function memberEditor(c, g) {
+  const blocked = blockedTargets(c, g.id);
+  for (const id of g.members) blocked.add(id);
+  const rows = g.members.map((id, i) => {
+    const name = esc(targetName(c, id));
+    const move = (label, action, glyph, disabled) =>
+      btn(
+        icon(glyph),
+        action,
+        `data-index="${i}" aria-label="${label} ${name}" ${disabled ? "disabled" : ""}`,
+        "icon-button",
+      );
+    return `<li class="member-row"><input type="hidden" name="members" value="${esc(id)}">
+      <span class="member-name">${i + 1}. ${name}</span>
+      <div class="member-actions">
+        ${g.mode === "select" ? (i === 0 ? badge("默认", "blue") : btn("设为默认", "member-first", `data-index="${i}" aria-label="将 ${name} 设为默认"`, "text-button")) : ""}
+        ${move("上移", "member-up", "up", i === 0)}
+        ${move("下移", "member-down", "down", i === g.members.length - 1)}
+        ${move("移除", "member-remove", "close", false)}
+      </div></li>`;
+  });
+  return `<div class="row">${targets("members", g.pendingMember, blocked)}${btn("添加", "member-add", 'aria-label="添加策略成员"')}</div>
+    ${rows.length ? `<ol aria-label="成员顺序" class="member-list">${rows.join("")}</ol>` : ""}`;
+}
+function groupValues(v, nested) {
+  return {
+    id: nested ? undefined : v.id,
+    name: nested ? v.newName : v.name,
+    mode: (nested ? v.newMode : v.mode) || "select",
+    tags: (nested ? v.newTags : v.tags) || [],
+    members: v.members || [],
+    filter: v.filter || "",
+    excludeFilter: v.excludeFilter || "",
+    url: v.url ?? "https://www.gstatic.com/generate_204",
+    interval: v.interval ?? 300,
+    tolerance: v.tolerance ?? 50,
+  };
+}
+function readGroup(c, v, nested) {
+  const g = groupValues(v, nested);
+  const nameError = validName(g.name, c.groups, g.id);
+  if (nameError) return formError(nested ? "newName" : "name", nameError);
+  if (v.pendingMember)
+    return formError("members", "请点击添加，或清空待添加的策略成员。");
+  if (g.members.length && (g.filter || g.excludeFilter))
+    return formError(
+      "members",
+      "节点过滤仅适用于纯订阅组，请移除策略成员或清空过滤条件。",
+    );
+  for (const key of ["filter", "excludeFilter"]) {
+    const value = g[key];
+    if (!value) continue;
+    if ([...value].length > 512)
+      return formError(key, "每个过滤条件最多 512 个字符。");
+    if (value.split("`").some((part) => !part.trim()))
+      return formError(key, "过滤表达式不能包含空段。");
+  }
+  if (g.mode === "url-test") {
+    if (!validURL(g.url)) return formError("url", "请输入有效的测试地址。");
+    if (
+      !Number.isInteger(+g.interval) ||
+      +g.interval < 30 ||
+      +g.interval > 86400
+    )
+      return formError("interval", "检查间隔应为 30–86400 秒。");
+    if (
+      g.tolerance === "" ||
+      !Number.isInteger(+g.tolerance) ||
+      +g.tolerance < 0 ||
+      +g.tolerance > 60000
+    )
+      return formError("tolerance", "容差应为 0–60000 毫秒。");
+  }
+  try {
+    g.tags = normalizedTags(g.tags, true);
+  } catch (e) {
+    return formError(nested ? "newTags" : "tags", e.message);
+  }
+  return {
+    ...g,
+    id: g.id || uid("g"),
+    interval: +g.interval,
+    tolerance: +g.tolerance,
+  };
+}
+function groupFields(c, v, nested = false) {
+  const g = groupValues(v, nested);
+  const name = nested ? "newName" : "name";
+  const mode = nested ? "newMode" : "mode";
+  const tagField = nested ? "newTags" : "tags";
+  const manual = g.mode === "select";
+  const filterAttrs =
+    'class="mono" autocomplete="off" autocapitalize="off" spellcheck="false"';
+  return [
+    field(
+      name,
+      "策略组名称 *",
+      input(name, g.name, "text", 'maxlength="80"'),
+      g.id ? "重命名会同步配置引用。客户端按名称保存的选择可能失效。" : "",
+    ),
+    field(
+      mode,
+      "选择方式",
+      `<select id="f-${mode}" name="${mode}">${option("select", "手动选择", g.mode)}${option("url-test", "自动测速", g.mode)}</select>`,
+    ),
+    field(
+      "members",
+      "策略成员（可选）",
+      `<div id="member-editor">${memberEditor(c, { ...g, pendingMember: v.pendingMember })}</div>`,
+      manual
+        ? "成员排在订阅节点前。没有有效历史选择时使用首项。如需等待手动选择，可将 REJECT 设为默认。"
+        : "成员排在订阅节点前，实际选择由客户端测速决定。",
+    ),
+    field(
+      tagField,
+      "订阅标签（可选）",
+      tags(tagField, g.tags, Model.allTags(c)),
+      "任一标签命中即可。只引用策略成员时无需选择标签。",
+    ),
+    nested
+      ? ""
+      : `<div class="row wrap tag-actions">${btn("管理标签", "manage-tags", "", "text-button")}</div>`,
+    `<div class="impact" id="group-preview" aria-live="polite"></div>`,
+    `<details class="advanced" ${g.filter || g.excludeFilter ? "open" : ""}>
+      <summary>节点名称过滤（可选）</summary>
+      <p class="small muted" id="filter-hint">仅用于纯订阅组。匹配包含前缀的节点名称，先包含再排除。支持 Mihomo 正则表达式，每栏最多 512 个字符，多段用反引号分隔。</p>
+      ${field("filter", "包含 · filter", input("filter", g.filter, "text", filterAttrs), "留空时包含所有名称。")}
+      ${field("excludeFilter", "排除 · exclude-filter", input("excludeFilter", g.excludeFilter, "text", filterAttrs))}
+      <p class="small muted">筛选为空时使用 REJECT。订阅更新后客户端可能短暂沿用缓存节点。全部测速失败时仍可能尝试组内节点。</p>
+    </details>`,
+    manual
+      ? ""
+      : `<div class="section-label">自动测速参数</div>
+      ${field("url", "测试地址 *", input("url", g.url, "url"), "延迟测试只反映测试地址的连接情况，不能证明具体业务接口可用。")}
+      <div class="form-grid">${field("interval", "检查间隔（秒）", input("interval", g.interval, "number", 'min="30" max="86400"'))}
+      ${field("tolerance", "容差（毫秒）", input("tolerance", g.tolerance, "number", 'min="0" max="60000"'))}</div>
+      <p class="small muted">共享订阅会复用客户端健康检查。实际测速间隔可能与此处设置不同。</p>`,
+    g.id
+      ? `<p class="page-note">被引用 · ${referenceSummary(c, g.id)}</p>`
+      : "",
+  ].join("");
+}
 function renderDrawer() {
   const v = form.value,
     c = state.draft;
@@ -947,7 +1124,7 @@ function renderDrawer() {
     subtitle = "选择现有 Mihomo YAML，预览后导入草稿。";
     save = "导入到草稿";
     body =
-      '<div class="notice">仅接受当前支持的配置字段。手工节点、文件型 provider 及未知字段会明确拒绝；导入的订阅和策略组先归入未分类。不会请求上游地址。</div><div class="field"><label for="import-file">配置文件</label><input id="import-file" type="file" accept=".yaml,.yml"></div>' +
+      '<div class="notice">仅接受当前支持的配置字段。没有 use 的策略组不选择订阅。部分来源会生成可编辑的订阅标签。节点过滤组在筛选为空时拒绝访问。导入不会请求上游地址。</div><div class="field"><label for="import-file">配置文件</label><input id="import-file" type="file" accept=".yaml,.yml"></div>' +
       btn("预览导入", "import-preview") +
       '<p id="import-result"></p>';
   }
@@ -967,33 +1144,11 @@ function renderDrawer() {
       ) +
       `<div class="field" data-field="tags"><label for="f-tags-input">标签</label>${tagEditor(v.tags || [])}<small class="field-error" id="err-tags"></small></div>` +
       check("enabled", "启用订阅", v.enabled !== false) +
-      `<details class="advanced"><summary>高级设置</summary>${field("interval", "客户端更新间隔（秒）", input("interval", v.interval ?? 3600, "number", 'min="60" max="604800"'))}${field("prefix", "节点名前缀", input("prefix", v.prefix || "", "text", 'maxlength="80"'), "只影响客户端显示名称。")}${check("health", "启用客户端健康检查", v.health !== false)}${field("proxy", "拉取订阅使用的代理", targets("proxy", v.proxy ?? ""), "不指定时省略 proxy，由客户端路由决定；DIRECT 为强制直连。此设置不影响服务器。")}</details><div class="impact" id="source-impact"></div>`;
+      `<details class="advanced"><summary>高级设置</summary>${field("interval", "客户端更新间隔（秒）", input("interval", v.interval ?? 3600, "number", 'min="60" max="604800"'))}${field("prefix", "节点名前缀", input("prefix", v.prefix || "", "text", 'maxlength="80"'), "前缀参与策略组的节点名称过滤。修改后可能影响客户端保存的选择。")}${check("health", "启用客户端健康检查", v.health !== false)}${field("proxy", "拉取订阅使用的代理", targets("proxy", v.proxy ?? ""), "不指定时省略 proxy，由客户端路由决定。DIRECT 为强制直连。此设置不影响服务器。")}</details><div class="impact" id="source-impact"></div>`;
   }
   if (form.type === "group") {
     title = v.id ? "编辑策略组" : "新增策略组";
-    body =
-      field(
-        "name",
-        "策略组名称 *",
-        input("name", v.name, "text", 'maxlength="80"'),
-      ) +
-      field(
-        "mode",
-        "选择方式",
-        `<select id="f-mode" name="mode">${option("select", "手动选择", v.mode || "select")}${option("url-test", "自动测速", v.mode)}</select>`,
-      ) +
-      field(
-        "tags",
-        "匹配标签",
-        tags("tags", v.tags || [], Model.allTags(c)),
-        "任一标签命中即可。",
-      ) +
-      `<div class="row wrap tag-actions">${btn("管理标签", "manage-tags", "", "text-button")}</div>` +
-      `<div class="impact" id="group-preview"></div><details class="advanced"><summary>额外成员（可选）</summary>${["DIRECT", "REJECT"].map((x) => check("builtins", x, (v.builtins || []).includes(x), x)).join("")}</details>` +
-      (v.mode === "url-test"
-        ? `<div class="section-label">自动测速参数</div>${field("url", "测试地址 *", input("url", v.url || "https://www.gstatic.com/generate_204", "url"))}<div class="form-grid">${field("interval", "检查间隔（秒）", input("interval", v.interval ?? 300, "number", 'min="30"'))}${field("tolerance", "容差（毫秒）", input("tolerance", v.tolerance ?? 50, "number", 'min="0"'))}</div>`
-        : "") +
-      `<p class="small muted">被引用：${v.id ? `${c.rules.filter((r) => r.target === v.id).length} 条分流规则${c.fallback === v.id ? "及兜底规则" : ""}` : "尚未保存"}</p>`;
+    body = groupFields(c, v);
   }
   if (form.type === "tagCreate") {
     title = "新增标签";
@@ -1156,10 +1311,10 @@ function renderDrawer() {
       field(
         "target",
         "目标策略 *",
-        targets("target", v.target || "", "", true),
+        targets("target", v.target || "", new Set(), true),
       ) +
       (v.target === "__new"
-        ? `<section class="nested-form"><h3>就地新增策略组</h3>${field("newName", "策略组名称 *", input("newName", v.newName, "text", 'maxlength="80"'))}${field("newMode", "选择方式", `<select id="f-newMode" name="newMode">${option("select", "手动选择", v.newMode || "select")}${option("url-test", "自动测速", v.newMode)}</select>`)}${field("newTags", "匹配标签", tags("newTags", v.newTags || [], Model.allTags(c)), "任一标签命中即可。")}<p class="small muted">与这条规则一起保存；取消此表单不会创建策略组。自动测速使用默认测试参数，可稍后在策略组中修改。</p></section>`
+        ? `<section class="nested-form"><h3>就地新增策略组</h3>${groupFields(c, v, true)}<p class="small muted">与这条规则一起保存。取消此表单不会创建策略组。</p></section>`
         : "") +
       field(
         "position",
@@ -1195,11 +1350,26 @@ function renderDrawer() {
       `<div class="notice amber" data-layout="layout-style-4">此策略组仍被引用。选择替代目标后，引用更新和删除会作为同一次草稿修改保存。</div><ul>${c.rules
         .filter((r) => r.target === v.id)
         .map((r) => `<li>分流规则 #${c.rules.indexOf(r) + 1}</li>`)
-        .join("")}${c.fallback === v.id ? "<li>兜底规则</li>" : ""}${c.sources
+        .join(
+          "",
+        )}${c.fallback === v.id ? "<li>兜底规则</li>" : ""}${parentGroups(
+        c,
+        v.id,
+      )
+        .map((parent) => {
+          const index = parent.members.indexOf(v.id);
+          return `<li>父组「${esc(parent.name)}」的第 ${index + 1} 项${parent.mode === "select" && index === 0 ? "（默认项将改变）" : ""}</li>`;
+        })
+        .join("")}${c.sources
         .filter((s) => s.proxy === v.id)
         .map((s) => `<li>订阅拉取方式：${esc(s.name)}</li>`)
         .join("")}</ul>` +
-      field("replacement", "替代目标 *", targets("replacement", "", v.id));
+      field(
+        "replacement",
+        "替代目标 *",
+        targets("replacement", "", blockedTargets(c, v.id, true)),
+        "替代目标会保留原成员的位置。已排除会引起循环或重复的目标。没有合适的目标时，请先编辑引用。",
+      );
   }
   if (form.type === "device") {
     title = v.id ? "编辑设备" : "新增设备";
@@ -1282,10 +1452,36 @@ function updateFormPreview() {
     $("#source-impact").innerHTML =
       `<strong>策略组影响</strong>${impactHTML(lines.length ? lines : ["启用订阅数量不变。"])}`;
   }
-  if (form.type === "group") {
-    const ms = Model.members(c, v);
+  if ($("#group-preview")) {
+    const g = groupValues(v, form.type === "rule");
+    const ms = Model.members(c, g);
+    const filtered = !!(g.filter || g.excludeFilter);
+    const selected = $("#f-members");
+    selected.disabled = filtered;
+    $('#member-editor [data-action="member-add"]').disabled =
+      filtered || !selected.value;
+    for (const input of [$("#f-filter"), $("#f-excludeFilter")])
+      input.readOnly = !!g.members.length;
+    const lines = [];
+    if (g.members.length)
+      lines.push(
+        "策略成员 " + g.members.map((id) => targetName(c, id)).join("、"),
+      );
+    if (ms.length) lines.push(ms.map((s) => s.name).join("、"));
+    if (filtered)
+      lines.push(
+        "仅筛选本组的订阅节点。筛选为空时拒绝访问。清空两个过滤条件后可添加策略成员。",
+      );
+    if (g.members.length)
+      lines.push(
+        "移除全部策略成员后可使用节点过滤，也可单独创建过滤组再引用。",
+      );
+    const unchecked = g.mode === "url-test" ? ms.filter((s) => !s.health) : [];
     $("#group-preview").innerHTML =
-      `<strong>当前匹配 ${ms.length} 个启用订阅</strong><p>${ms.map((s) => esc(s.name)).join("、") || "没有启用的订阅"}${v.builtins.length ? " · " + v.builtins.join("、") : ""}</p><p class="small muted">实际节点由客户端加载订阅后获得。</p>${!ms.length && !v.builtins.length ? '<p class="warning-text">可以保存为空的草稿，但检查会阻止发布。</p>' : ""}`;
+      `<strong>当前匹配 ${ms.length} 个启用订阅</strong>${impactHTML(lines)}
+      ${ms.length ? '<p class="small muted">实际节点由客户端加载订阅后确认。</p>' : ""}
+      ${unchecked.length ? `<p class="warning-text">${unchecked.length} 个订阅未开启健康检查，客户端可能不会定时测速。</p>` : ""}
+      ${!ms.length && !g.members.length ? '<p class="warning-text">可以保存为空的草稿，但检查会阻止发布。</p>' : ""}`;
   }
   if (form.type === "entry")
     $("#entry-preview").innerHTML =
@@ -1321,11 +1517,11 @@ function formError(name, message) {
     (ctrl || alert).scrollIntoView({ block: "center" });
     return false;
   }
-  const el = $(`#err-${name}`);
+  const el = document.getElementById(`err-${name}`);
   if (el) el.textContent = message;
   const ctrl = ["tags", "newTags"].includes(name)
     ? $("#f-tags-input")
-    : $(`#f-${name}`);
+    : document.getElementById(`f-${name}`);
   if (ctrl) {
     const details = ctrl.closest("details");
     if (details) details.open = true;
@@ -1333,8 +1529,12 @@ function formError(name, message) {
     ctrl.setAttribute("aria-describedby", `err-${name}`);
     ctrl.focus();
   }
-  $("#form-error").innerHTML =
-    `<p class="notice red dialog-error">${esc(message)}</p>`;
+  const alert = $("#form-error");
+  alert.innerHTML = `<p class="notice red dialog-error">${esc(message)}</p>`;
+  if (!ctrl || ctrl.disabled) {
+    alert.tabIndex = -1;
+    alert.focus();
+  }
   return false;
 }
 function validName(name, collection, id) {
@@ -1343,7 +1543,7 @@ function validName(name, collection, id) {
     name !== name.trim() ||
     /[\r\n,\0]/.test(name) ||
     name.length > 80 ||
-    ["DIRECT", "REJECT"].includes(name)
+    ["DIRECT", "REJECT", "GLOBAL"].includes(name)
   )
     return "名称不能为空，不能使用保留名、逗号或首尾空格。";
   if (collection.some((x) => x.id !== id && x.name === name))
@@ -1381,6 +1581,8 @@ function normalizedTags(values, allowSystem = false) {
       out.push(value);
     }
   }
+  if (allowSystem && out.length > 100)
+    throw new Error("每个策略组最多选择 100 个标签");
   if (!allowSystem && out.length > 10)
     throw new Error("每个订阅最多 10 个自定义标签");
   return out;
@@ -1496,38 +1698,8 @@ async function saveFormContents() {
     else c.sources.push(item);
   }
   if (form.type === "group") {
-    if ((error = validName(v.name, c.groups, v.id)))
-      return formError("name", error);
-    if (v.mode === "url-test" && !validURL(v.url))
-      return formError("url", "请输入有效的测试地址。");
-    if (
-      v.mode === "url-test" &&
-      (!Number.isInteger(+v.interval) ||
-        +v.interval < 30 ||
-        +v.interval > 86400)
-    )
-      return formError("interval", "检查间隔应为 30–86400 秒。");
-    if (
-      v.mode === "url-test" &&
-      (!Number.isInteger(+v.tolerance) || +v.tolerance < 0)
-    )
-      return formError("tolerance", "容差应为非负整数。");
-    let groupTags;
-    try {
-      groupTags = normalizedTags(v.tags || [], true);
-    } catch (e) {
-      return formError("tags", e.message);
-    }
-    const item = {
-      id: v.id || uid("g"),
-      name: v.name,
-      mode: v.mode,
-      tags: groupTags,
-      builtins: v.builtins,
-      url: v.url || "https://www.gstatic.com/generate_204",
-      interval: +v.interval || 300,
-      tolerance: +v.tolerance || 0,
-    };
+    const item = readGroup(c, v, false);
+    if (!item) return;
     if (v.id) c.groups = c.groups.map((x) => (x.id === v.id ? item : x));
     else c.groups.push(item);
   }
@@ -1639,20 +1811,10 @@ async function saveFormContents() {
       return formError("value", "请输入两位地区代码，例如 CN。");
     if (!v.target) return formError("target", "请选择目标策略。");
     if (v.target === "__new") {
-      if ((error = validName(v.newName, c.groups, "")))
-        return formError("newName", error);
-      const id = uid("g");
-      c.groups.push({
-        id,
-        name: v.newName,
-        mode: v.newMode,
-        tags: v.newTags || [],
-        builtins: [],
-        url: "https://www.gstatic.com/generate_204",
-        interval: 300,
-        tolerance: 50,
-      });
-      v.target = id;
+      const group = readGroup(c, v, true);
+      if (!group) return;
+      c.groups.push(group);
+      v.target = group.id;
     }
     const item = {
       id: v.id || uid("r"),
@@ -1671,14 +1833,11 @@ async function saveFormContents() {
   }
   if (form.type === "deleteGroup") {
     if (!v.replacement) return formError("replacement", "请选择替代目标。");
-    c.rules = c.rules.map((r) =>
-      r.target === v.id ? { ...r, target: v.replacement } : r,
-    );
-    if (c.fallback === v.id) c.fallback = v.replacement;
-    c.groups = c.groups.filter((g) => g.id !== v.id);
-    c.sources = c.sources.map((s) =>
-      s.proxy === v.id ? { ...s, proxy: v.replacement } : s,
-    );
+    try {
+      Object.assign(c, replaceGroup(c, v.id, v.replacement));
+    } catch (error) {
+      return formError("replacement", error.message);
+    }
   }
   if (form.type === "device") {
     if ((error = validName(v.name, state.devices, v.id)))
@@ -1700,7 +1859,7 @@ async function saveFormContents() {
     return;
   }
   const selected =
-    form.type === "rule" && v.newName
+    form.type === "rule" && $("#group-preview")
       ? v.newTags
       : ["source", "group"].includes(form.type)
         ? v.tags
@@ -1727,7 +1886,7 @@ const newGroup = () =>
     name: "",
     mode: "select",
     tags: [],
-    builtins: [],
+    members: [],
   });
 const newRule = (set = "") =>
   openForm("rule", {
@@ -1811,9 +1970,7 @@ async function handleAction(el) {
     const content = await file.text();
     const result = await api("import/preview", "POST", { content });
     form.importContent = content;
-    $("#import-result").textContent =
-      result.summary +
-      " 导入的订阅先归入未分类，策略组先匹配未分类；导入后可补充自定义标签。";
+    $("#import-result").textContent = result.summary;
     $("#drawer button[type=submit]").disabled = false;
     return;
   }
@@ -1850,6 +2007,37 @@ async function handleAction(el) {
     const ctrl = document.getElementById(el.dataset.input);
     ctrl.type = ctrl.type === "password" ? "text" : "password";
     el.textContent = ctrl.type === "password" ? "显示" : "隐藏";
+    return;
+  }
+  if (a.startsWith("member-")) {
+    const v = { ...form.value, ...readForm() };
+    const g = groupValues(v, form.type === "rule");
+    const i = Number(el.dataset.index);
+    let position;
+    if (a === "member-add") {
+      if (!v.pendingMember) return;
+      g.members.push(v.pendingMember);
+    } else {
+      const [member] = g.members.splice(i, 1);
+      if (a !== "member-remove") {
+        position = a === "member-first" ? 0 : i + (a === "member-up" ? -1 : 1);
+        g.members.splice(position, 0, member);
+      }
+    }
+    $("#member-editor").innerHTML = memberEditor(c, {
+      ...g,
+      pendingMember: a === "member-add" ? "" : v.pendingMember,
+    });
+    $("#err-members").textContent = "";
+    $("#form-error").textContent = "";
+    updateFormPreview();
+    const current =
+      $("#member-editor").querySelectorAll(".member-row")[position ?? i];
+    (
+      current?.querySelector(`[data-action="${a}"]:not(:disabled)`) ||
+      current?.querySelector("button:not(:disabled)") ||
+      $("#f-members")
+    ).focus();
     return;
   }
   if (a === "remove-tag") {
@@ -2062,6 +2250,7 @@ async function handleAction(el) {
   if (a === "delete-group") {
     const g = c.groups.find((x) => x.id === id);
     if (
+      parentGroups(c, id).length ||
       c.rules.some((r) => r.target === id) ||
       c.fallback === id ||
       c.sources.some((s) => s.proxy === id)
@@ -2367,7 +2556,9 @@ document.addEventListener("input", (event) => {
       $("#drawer button[type=submit]").disabled = true;
     }
     el.removeAttribute("aria-invalid");
-    const error = $(`#err-${el.name}`);
+    const error = document.getElementById(
+      `err-${el.name === "pendingMember" ? "members" : el.name}`,
+    );
     if (error) error.textContent = "";
     $("#form-error").innerHTML = "";
     updateFormPreview();
@@ -2386,7 +2577,7 @@ document.addEventListener("change", (event) => {
     (form.type === "group" && el.name === "mode") ||
     (form.type === "set" && el.name === "kind") ||
     (["entry", "rule"].includes(form.type) && el.name === "type") ||
-    (form.type === "rule" && el.name === "target") ||
+    (form.type === "rule" && ["target", "newMode"].includes(el.name)) ||
     (["tagRename", "tagMerge", "tagDelete"].includes(form.type) &&
       el.matches("select") &&
       ["source", "target", "tag"].includes(el.name))

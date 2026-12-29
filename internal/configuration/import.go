@@ -72,7 +72,9 @@ func ImportPreview(data string) (Config, error) {
 	if root["proxy-providers"] != nil && !ok {
 		return c, domain.Invalid("invalid_import", "proxy-providers")
 	}
-	sourceIDs := map[string]string{}
+	if len(providers) > maxSubscriptions {
+		return c, domain.Invalid("configuration_limit", "config")
+	}
 	for name, raw := range providers {
 		p, ok := raw.(map[string]any)
 		if !ok {
@@ -131,64 +133,15 @@ func ImportPreview(data string) (Config, error) {
 				return c, domain.Invalid("unsupported_health_check_interval", "health-check.interval")
 			}
 		}
-		sourceIDs[name] = s.ID
 		c.Subscriptions = append(c.Subscriptions, s)
 	}
-	sort.Slice(c.Subscriptions, func(i, j int) bool { return c.Subscriptions[i].Name < c.Subscriptions[j].Name })
 	groups, ok := root["proxy-groups"].([]any)
 	if root["proxy-groups"] != nil && !ok {
 		return c, domain.Invalid("invalid_import", "proxy-groups")
 	}
-	targets := map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT"}
-	for _, raw := range groups {
-		g, ok := raw.(map[string]any)
-		if !ok {
-			return c, domain.Invalid("invalid_import", "proxy-groups")
-		}
-		if e := keys(g, "name", "type", "use", "proxies", "url", "interval", "tolerance"); e != nil {
-			return c, e
-		}
-		if e := typedFields(g, map[string]string{"name": "string", "type": "string", "url": "string", "interval": "int", "tolerance": "int"}); e != nil {
-			return c, e
-		}
-		item := Group{ID: domain.NewID(), Tags: []string{SystemUnclassifiedTag}, Builtins: []string{}, URL: "https://www.gstatic.com/generate_204", Interval: 300, Tolerance: 50}
-		item.Name, _ = g["name"].(string)
-		item.Type, _ = g["type"].(string)
-		if use, ok := g["use"].([]any); ok {
-			for _, v := range use {
-				n, ok := v.(string)
-				if !ok || sourceIDs[n] == "" {
-					return c, domain.Invalid("unknown_provider", "proxy-groups.use")
-				}
-			}
-		} else if g["use"] != nil {
-			return c, domain.Invalid("invalid_import", "use")
-		}
-		if bs, ok := g["proxies"].([]any); ok {
-			for _, v := range bs {
-				n, ok := v.(string)
-				if !ok || (n != "DIRECT" && n != "REJECT") {
-					return c, domain.Invalid("manual_proxy_or_nested_group_unsupported", "proxies")
-				}
-				item.Builtins = append(item.Builtins, n)
-			}
-		} else if g["proxies"] != nil {
-			return c, domain.Invalid("invalid_import", "proxies")
-		}
-		if v, ok := g["url"].(string); ok {
-			item.URL = v
-		}
-		for k, dst := range map[string]*int{"interval": &item.Interval, "tolerance": &item.Tolerance} {
-			if v, exists := g[k]; exists {
-				n, ok := v.(int)
-				if !ok {
-					return c, domain.Invalid("invalid_import", k)
-				}
-				*dst = n
-			}
-		}
-		targets[item.Name] = item.ID
-		c.Groups = append(c.Groups, item)
+	targets, err := importGroups(&c, groups, providers)
+	if err != nil {
+		return c, err
 	}
 	for i := range c.Subscriptions {
 		p := c.Subscriptions[i].Proxy
@@ -299,8 +252,156 @@ func ImportPreview(data string) (Config, error) {
 	if !fallback {
 		return c, domain.Invalid("fallback_required", "rules")
 	}
-	return c, ValidateFields(c)
+	if err := ValidateFields(c); err != nil {
+		return c, err
+	}
+	return c, validateGroupCycle(c, nil)
 }
+
+func importGroups(c *Config, groups []any, providers map[string]any) (map[string]string, error) {
+	if len(groups) > maxGroups {
+		return nil, domain.Invalid("configuration_limit", "config")
+	}
+	targets := map[string]string{"DIRECT": "DIRECT", "REJECT": "REJECT"}
+	uses := make([][]string, len(groups))
+	for i, raw := range groups {
+		g, ok := raw.(map[string]any)
+		if !ok {
+			return nil, domain.Invalid("invalid_import", "proxy-groups")
+		}
+		if e := keys(g, "name", "type", "use", "proxies", "url", "interval", "tolerance", "filter", "exclude-filter", "empty-fallback"); e != nil {
+			return nil, e
+		}
+		if e := typedFields(g, map[string]string{
+			"name": "string", "type": "string", "url": "string", "interval": "int", "tolerance": "int",
+			"use": "list", "proxies": "list", "filter": "string", "exclude-filter": "string", "empty-fallback": "string",
+		}); e != nil {
+			return nil, e
+		}
+		item := Group{ID: domain.NewID(), Tags: []string{}, Members: []string{}, URL: "https://www.gstatic.com/generate_204", Interval: 300, Tolerance: 50}
+		item.Name, _ = g["name"].(string)
+		item.Type, _ = g["type"].(string)
+		if v, ok := g["filter"].(string); ok {
+			item.Filter = GroupFilter(v)
+		}
+		if v, ok := g["exclude-filter"].(string); ok {
+			item.ExcludeFilter = GroupFilter(v)
+		}
+		if targets[item.Name] != "" {
+			return nil, domain.Invalid("invalid_or_duplicate_name", "groups.name")
+		}
+		if fallback, exists := g["empty-fallback"]; exists && (!item.filtered() || fallback != "REJECT") {
+			return nil, domain.Invalid("unsupported_empty_fallback", "proxy-groups.empty-fallback")
+		}
+		use, _ := g["use"].([]any)
+		seen := map[string]bool{}
+		for _, v := range use {
+			n, ok := v.(string)
+			if !ok {
+				return nil, domain.Invalid("invalid_import_type", "proxy-groups.use")
+			}
+			if _, exists := providers[n]; !exists {
+				return nil, domain.Invalid("unknown_provider", "proxy-groups.use")
+			}
+			if seen[n] {
+				return nil, domain.Invalid("duplicate_provider", "proxy-groups.use")
+			}
+			seen[n] = true
+			uses[i] = append(uses[i], n)
+		}
+		proxies, _ := g["proxies"].([]any)
+		if item.filtered() && len(use) == 0 {
+			return nil, domain.Invalid("filter_requires_subscription_only", "proxy-groups")
+		}
+		if len(proxies) > maxMembers {
+			return nil, domain.Invalid("invalid_members", "proxy-groups.proxies")
+		}
+		for _, v := range proxies {
+			n, ok := v.(string)
+			if !ok {
+				return nil, domain.Invalid("invalid_import_type", "proxy-groups.proxies")
+			}
+			item.Members = append(item.Members, n)
+		}
+		if v, ok := g["url"].(string); ok {
+			item.URL = v
+		}
+		if interval, ok := g["interval"].(int); ok {
+			item.Interval = interval
+		}
+		if tolerance, ok := g["tolerance"].(int); ok {
+			item.Tolerance = tolerance
+		}
+		targets[item.Name] = item.ID
+		c.Groups = append(c.Groups, item)
+	}
+	// Resolve forward references only after all group names have been registered.
+	for _, g := range c.Groups {
+		for j, name := range g.Members {
+			if targets[name] == "" {
+				return nil, domain.Invalid("unknown_proxy", "proxy-groups.proxies")
+			}
+			g.Members[j] = targets[name]
+		}
+	}
+	return targets, importGroupSources(c, uses)
+}
+
+// Every rendered use list follows the same subscription order. Preserve each
+// adjacent pair from the import, breaking ties deterministically by name.
+func importGroupSources(c *Config, uses [][]string) error {
+	next := map[string][]string{}
+	incoming := map[string]int{}
+	partial := false
+	for _, names := range uses {
+		if len(names) > 0 && len(names) < len(c.Subscriptions) {
+			partial = true
+		}
+		for i := 1; i < len(names); i++ {
+			next[names[i-1]] = append(next[names[i-1]], names[i])
+			incoming[names[i]]++
+		}
+	}
+
+	sort.Slice(c.Subscriptions, func(i, j int) bool { return c.Subscriptions[i].Name < c.Subscriptions[j].Name })
+	ordered := make([]Subscription, 0, len(c.Subscriptions))
+	tags := map[string]string{}
+	for len(ordered) < len(c.Subscriptions) {
+		var selected *Subscription
+		for i := range c.Subscriptions {
+			if incoming[c.Subscriptions[i].Name] == 0 {
+				selected = &c.Subscriptions[i]
+				break
+			}
+		}
+		if selected == nil {
+			return domain.Invalid("conflicting_provider_order", "proxy-groups.use")
+		}
+		incoming[selected.Name] = -1 // Already emitted.
+		for _, name := range next[selected.Name] {
+			incoming[name]--
+		}
+		if partial {
+			tag := fmt.Sprintf("导入来源 %d", len(ordered)+1)
+			selected.Tags = []string{tag}
+			tags[selected.Name] = tag
+			c.TagNames = append(c.TagNames, tag)
+		}
+		ordered = append(ordered, *selected)
+	}
+	c.Subscriptions = ordered
+	for i, names := range uses {
+		if partial {
+			for _, name := range names {
+				c.Groups[i].Tags = append(c.Groups[i].Tags, tags[name])
+			}
+		} else if len(names) > 0 {
+			c.Groups[i].Tags = []string{SystemUnclassifiedTag}
+		}
+	}
+	return nil
+}
+
 func keys(m map[string]any, allowed ...string) error {
 	for k := range m {
 		found := false
@@ -340,7 +441,17 @@ func (s *Service) Import(ctx context.Context, revision int, content string) (Dra
 	return d.Draft, e
 }
 func ImportSummary(c Config) string {
-	return fmt.Sprintf("%d 个订阅、%d 个策略组、%d 个规则集、%d 条分流规则。基础配置随草稿保存；导入不会发布。", len(c.Subscriptions), len(c.Groups), len(c.RuleSets), len(c.Rules))
+	summary := fmt.Sprintf("%d 个订阅、%d 个策略组、%d 个规则集、%d 条分流规则。基础配置随草稿保存，导入不会发布。", len(c.Subscriptions), len(c.Groups), len(c.RuleSets), len(c.Rules))
+	if len(c.TagNames) > 0 {
+		summary += "为保留各组的订阅范围，已为每个订阅生成可编辑的来源标签。"
+	}
+	for _, g := range c.Groups {
+		if g.filtered() {
+			summary += "启用节点过滤的组将统一使用 empty-fallback: REJECT，筛选后没有候选时拒绝访问。"
+			break
+		}
+	}
+	return summary
 }
 
 // Optional fields must retain their declared types; null is not an omitted field.

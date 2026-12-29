@@ -56,7 +56,7 @@ type storedDevice struct {
 	Secret string `json:"secret"`
 }
 
-const currentDocumentSchema = 3
+const currentDocumentSchema = 4
 
 type MigrationReport struct {
 	CompletedAt     time.Time `json:"completedAt"`
@@ -166,7 +166,16 @@ func (s *Service) Save(ctx context.Context, in Draft) (Draft, error) {
 	if in.Config.TagNames == nil {
 		return Draft{}, domain.Invalid("invalid_tag", "tagNames")
 	}
+	// Older open editors submit the whole document without members or filters.
+	for _, g := range in.Config.Groups {
+		if g.Members == nil || g.Builtins != nil {
+			return Draft{}, domain.Invalid("group_schema_required", "groups.members")
+		}
+	}
 	if e = ValidateFields(in.Config); e != nil {
+		return Draft{}, e
+	}
+	if e = validateGroupCycle(in.Config, &d.Draft.Config); e != nil {
 		return Draft{}, e
 	}
 	if same(in.Config, d.Draft.Config) {

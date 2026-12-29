@@ -94,6 +94,44 @@ func TestEditorUnknownFieldsRejected(t *testing.T) {
 	}
 }
 
+func TestEditorGroupFieldsAndCycleFeedback(t *testing.T) {
+	h := editorHarness(t, testfixture.Subject)
+	h.login(t)
+	_, data := h.request(t, "GET", "/api/v1/state", nil, false)
+	var state struct {
+		CSRF  string         `json:"csrf"`
+		Draft map[string]any `json:"draft"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatal(err)
+	}
+	h.csrf = state.CSRF
+	cfg := state.Draft["config"].(map[string]any)
+	for _, bad := range []map[string]any{
+		{"filter": nil}, {"excludeFilter": nil}, {"filter": false}, {"filter": 1},
+		{"excludeFilter": []string{"x"}}, {"unknownOption": true}, {"members": "DIRECT"},
+		{"members": nil}, {"members": []any{false}}, {"builtins": []string{}},
+	} {
+		group := map[string]any{"name": "Sample", "type": "select", "id": "g", "members": []string{}}
+		for k, v := range bad {
+			group[k] = v
+		}
+		cfg["groups"] = []any{group}
+		if code, _ := h.request(t, "PUT", "/api/v1/draft", state.Draft, true); code != 422 {
+			t.Fatalf("invalid group field accepted: %v (%d)", bad, code)
+		}
+	}
+	cfg["groups"] = []any{
+		map[string]any{"id": "g", "name": "First", "type": "select", "members": []string{"h"}},
+		map[string]any{"id": "h", "name": "Second", "type": "select", "members": []string{"i"}},
+		map[string]any{"id": "i", "name": "Third", "type": "select", "members": []string{"g"}},
+	}
+	code, data := h.request(t, "PUT", "/api/v1/draft", state.Draft, true)
+	if code != 422 || !strings.Contains(string(data), "group_cycle") || !strings.Contains(string(data), "策略组「First」 → 策略组「Second」 → 策略组「Third」 → 策略组「First」") {
+		t.Fatal("indirect cycle missing or stored in draft")
+	}
+}
+
 func TestEditorSubscriptionDownloadFilename(t *testing.T) {
 	h := editorHarness(t, testfixture.Subject)
 	svc := configuration.New(h.store, checker{})

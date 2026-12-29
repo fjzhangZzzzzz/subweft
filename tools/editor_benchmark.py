@@ -36,7 +36,7 @@ def config(base, sources, groups, sets, entries):
                                "tags": ["quality" if i % 2 else "quota"], "interval": 3600,
                                "prefix": "", "healthCheck": False, "proxy": "DIRECT"} for i in range(sources)],
             "groups": [{"id": f"g{i}", "name": f"Group-{i}", "type": "select",
-                        "tags": ["quality", "quota"], "builtins": ["DIRECT"]} for i in range(groups)],
+                        "tags": ["quality", "quota"], "members": ["DIRECT"]} for i in range(groups)],
             "ruleSets": [{"id": f"set{i}", "name": f"Purpose-{i}", "kind": "local",
                           "entries": [{"id": f"e{i}_{j}", "type": "suffix",
                                        "value": f"entry-{i}-{j}.example.com"}

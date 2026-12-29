@@ -15,6 +15,8 @@ var ErrNotFound = errors.New("not_found")
 type Error struct {
 	Code  string `json:"code"`
 	Field string `json:"field,omitempty"`
+	// Detail is for safe, operator-facing context only. Never include remote data or validator output.
+	Detail string `json:"detail,omitempty"`
 }
 
 func (e *Error) Error() string         { return e.Code }

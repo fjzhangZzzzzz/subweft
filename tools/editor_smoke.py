@@ -165,6 +165,14 @@ def main():
             csrf = initial['csrf']
             stage = 'native check and publish'
             c = config(initial['draft']['config']['base'], 2, 2, 2, 20)
+            c['groups'].extend([
+                {'id': 'entry', 'name': 'Entry', 'type': 'select', 'members': ['auto', 'manual'], 'tags': []},
+                {'id': 'auto', 'name': 'Probe', 'type': 'url-test', 'members': [], 'tags': ['quality', 'quota'],
+                 'url': 'https://probe.example.org/', 'interval': 600, 'tolerance': 100,
+                 'filter': '(?i)^candidate', 'excludeFilter': 'retired$'},
+                {'id': 'manual', 'name': 'Manual', 'type': 'select', 'members': ['REJECT'], 'tags': ['quality', 'quota']},
+            ])
+            c['rules'][0]['target'] = 'entry'
             c['ruleSets'][0]['entries'].append({'id': 'ip-entry', 'type': 'ip', 'value': '192.0.2.0/24'})
             draft = api('draft', {'revision': initial['draft']['revision'], 'config': c}, 'PUT')
             checked = api('check', {'revision': draft['revision']}, 'POST')
@@ -176,6 +184,8 @@ def main():
             original = download(link)
             if b'Purpose-0-ipcidr' not in original or b'Purpose-0-domain' not in original:
                 raise RuntimeError('mixed provider rendering missing')
+            if original.count(b'empty-fallback: REJECT') != 1 or b'exclude-filter: retired$' not in original:
+                raise RuntimeError('scoped filtering missing in downloaded artifact')
             stage = 'independent subscription tags'
             c['subscriptions'].pop()
             c['tagNames'].append('unused')
@@ -185,7 +195,7 @@ def main():
             if download(link) != original:
                 raise RuntimeError('deletion changed active download')
             stage = 'failure isolation and concurrency'
-            c['groups'][0]['tags'], c['groups'][0]['builtins'] = [], []
+            c['groups'][0]['tags'], c['groups'][0]['members'] = [], []
             draft = api('draft', {'revision': draft['revision'], 'config': c}, 'PUT')
             if not api('check', {'revision': draft['revision']}, 'POST')['problems']:
                 raise RuntimeError('invalid group accepted')
@@ -208,6 +218,11 @@ def main():
                 raise RuntimeError('restore changed active release or kept check')
             if draft['config']['tagNames'] != ['quality', 'quota']:
                 raise RuntimeError('restored tag catalog differs')
+            restored_groups = {g['id']: g for g in draft['config']['groups']}
+            if (restored_groups['entry']['members'] != ['auto', 'manual'] or
+                    restored_groups['auto'].get('filter') != '(?i)^candidate' or
+                    restored_groups['manual']['members'] != ['REJECT']):
+                raise RuntimeError('restored group definition differs')
             stage = 'CLI backup and recovery'
             if managed:
                 subprocess.run(managed_exec('sh', '-c', 'if [ -f /tmp/subweft-app.pid ]; then kill "$(cat /tmp/subweft-app.pid)"; fi'),
@@ -223,7 +238,7 @@ def main():
             if download(link) != original:
                 raise RuntimeError('recovered content differs')
             report = {'editor_smoke': 'passed', 'packaged_build': json.loads(subprocess.check_output([str(app), 'version'], text=True)),
-                      'checks': ['OIDC', 'CSRF', 'native-check', 'mixed-providers', 'independent-tags', 'publish', 'failure-preserves-active',
+                      'checks': ['OIDC', 'CSRF', 'native-check', 'mixed-providers', 'nested-groups', 'scoped-filters', 'independent-tags', 'publish', 'failure-preserves-active',
                                  '50-downloads-10-concurrent', 'pause-resume', 'token-rotation', 'restore-to-draft', 'CLI-backup-restore']}
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')

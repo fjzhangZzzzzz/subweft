@@ -38,7 +38,7 @@ export function impacts(before, after) {
       group.name + "：" + old.length + " → " + next.length + " 个启用订阅";
     if (added.length)
       line += "，新增" + added.map((s) => s.name || "新订阅").join("、");
-    if (!next.length && !group.builtins?.length) line += "，无法发布";
+    if (!next.length && !group.members.length) line += "，无法发布";
     lines.push(line);
   }
   return lines;

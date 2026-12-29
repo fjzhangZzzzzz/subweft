@@ -1,6 +1,7 @@
 package configuration
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -8,15 +9,25 @@ import (
 // upgradeConfig translates one snapshot in isolation. Only the upgraded draft
 // is persisted. Historical releases retain their original definition and YAML.
 func upgradeConfig(c Config) (Config, *MigrationReport) {
-	if c.TagNames != nil {
-		return c, nil
-	}
 	var report *MigrationReport
-	if hasLegacyPools(c) {
-		report = &MigrationReport{CompletedAt: time.Now().UTC()}
-		c = migrateConfig(c, report)
+	if c.TagNames == nil {
+		if hasLegacyPools(c) {
+			report = &MigrationReport{CompletedAt: time.Now().UTC()}
+			c = migrateConfig(c, report)
+		}
+		c = withTagNames(c)
 	}
-	return withTagNames(c), report
+	// Do not modify a stored release through a shared slice when comparing
+	// the draft to a previous publication. A nil list is also valid in v3.
+	c.Groups = slices.Clone(c.Groups)
+	for i := range c.Groups {
+		g := &c.Groups[i]
+		if g.Members == nil {
+			g.Members = append([]string{}, g.Builtins...)
+			g.Builtins = nil
+		}
+	}
+	return c, report
 }
 
 func hasLegacyPools(c Config) bool {

@@ -39,11 +39,15 @@ type Group struct {
 	Tags []string `json:"tags"`
 	// Pools is retained only so the one-time v0.3.x migration can read old
 	// documents. New documents never write it.
-	Pools     []string `json:"pools,omitempty"`
-	Builtins  []string `json:"builtins"`
-	URL       string   `json:"url"`
-	Interval  int      `json:"interval"`
-	Tolerance int      `json:"tolerance"`
+	Pools []string `json:"pools,omitempty"`
+	// Builtins is read only during migration of documents and release snapshots before v4.
+	Builtins      []string    `json:"builtins,omitzero"`
+	Members       []string    `json:"members,omitzero"`
+	Filter        GroupFilter `json:"filter,omitempty"`
+	ExcludeFilter GroupFilter `json:"excludeFilter,omitempty"`
+	URL           string      `json:"url"`
+	Interval      int         `json:"interval"`
+	Tolerance     int         `json:"tolerance"`
 }
 
 type RuleSet struct {

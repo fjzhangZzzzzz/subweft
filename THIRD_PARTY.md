@@ -5,6 +5,7 @@
 | 直接依赖 | 用途 | 上游许可与来源 |
 |---|---|---|
 | coreos/go-oidc | 标准OIDC发现与令牌验证 | [Apache-2.0](https://github.com/coreos/go-oidc/blob/v3.21.0/LICENSE) |
+| dlclark/regexp2 v1.12.0 | 编译策略组名称过滤表达式，校验语法 | [MIT](https://github.com/dlclark/regexp2/blob/v1.12.0/LICENSE) |
 | go-jose/v4 | OIDC 验证与测试发行者的 JWT 签名 | [Apache-2.0](https://github.com/go-jose/go-jose/blob/v4.1.4/LICENSE) |
 | go.yaml.in/yaml/v3 | 严格YAML解析与渲染 | [Apache-2.0及MIT，按文件适用](https://github.com/yaml/go-yaml/blob/v3.0.5/LICENSE) |
 | golang.org/x/oauth2、x/sys | OAuth2交换及单实例OS文件锁 | [BSD-3-Clause](https://go.googlesource.com/oauth2/+/refs/tags/v0.37.0/LICENSE)、[BSD-3-Clause](https://go.googlesource.com/sys/+/refs/tags/v0.49.0/LICENSE) |

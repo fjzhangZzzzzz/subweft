@@ -14,6 +14,21 @@ export const getServerState = () => current;
 const errors = {
   unsupported_import_field: "导入包含首版不支持的字段，请根据支持矩阵调整。",
   invalid_import_type: "导入字段类型错误，请检查布尔值、数值和字符串。",
+  conflicting_provider_order:
+    "不同策略组的 use 顺序存在冲突，请统一来源顺序后导入。",
+  duplicate_provider: "同一策略组的 use 不能重复引用订阅。",
+  unknown_provider: "策略组引用了不存在的订阅。",
+  unknown_proxy: "找不到目标策略组或内置策略，请检查引用。手工节点暂不支持。",
+  unsupported_empty_fallback:
+    "仅节点过滤组支持指定 empty-fallback，值必须是 REJECT。",
+  invalid_group_filter: "包含过滤表达式无效，请检查 regexp2 语法和长度。",
+  invalid_group_exclude_filter:
+    "排除过滤表达式无效，请检查 regexp2 语法和长度。",
+  filter_requires_subscription_only:
+    "节点过滤仅适用于纯订阅组。请移除策略成员或清空两个过滤条件。",
+  invalid_members: "策略组成员无效，请检查重复成员和自引用。",
+  group_cycle: "策略组或订阅拉取代理存在循环依赖。",
+  group_schema_required: "策略组格式已更新，请刷新页面后重新编辑。",
   multiple_yaml_documents: "仅支持单个 YAML 配置文档。",
   invalid_tag: "标签格式错误；不能使用未分类、逗号或控制字符。",
   unknown_tag: "引用的标签不存在，请核对标签清单后重试。",
@@ -62,8 +77,10 @@ export async function api(path, method = "GET", body) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    const { code, detail } = data.error || {};
+    const message = errors[code] || "操作失败，请检查输入或稍后重试。";
     const e = new Error(
-      errors[data.error?.code] || "操作失败，请检查输入或稍后重试。",
+      code === "group_cycle" && detail ? message + detail : message,
     );
     e.status = response.status;
     e.field = data.error?.field;
@@ -90,7 +107,9 @@ function view(c) {
     })),
     groups: (c.groups || []).map((g) => ({
       ...g,
-      builtins: g.builtins || [],
+      members: g.members || [],
+      filter: g.filter || "",
+      excludeFilter: g.excludeFilter || "",
       mode: g.type,
     })),
     sets: (c.ruleSets || []).map((s) => ({ ...s, entries: s.entries || [] })),
@@ -129,7 +148,9 @@ export function toServer(c) {
       name: g.name,
       type: g.mode,
       tags: g.tags || [],
-      builtins: g.builtins,
+      members: g.members,
+      filter: g.filter,
+      excludeFilter: g.excludeFilter,
       url: g.url,
       interval: g.interval,
       tolerance: g.tolerance,
